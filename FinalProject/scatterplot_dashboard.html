@@ -177,16 +177,9 @@
         applyMapZoom(stateCode);
 
         Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
-        
-        // Position the indicator at a fixed visible height on the line chart (10.5 is within visible range 10-14)
-        const indicatorY = 10.5;
-        
         Plotly.relayout(lineDiv, {
-          shapes: [
-            { type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: indicatorY, y1: indicatorY, line: { color: '#fbbf24', width: 2, dash: 'dash' } }
-          ],
           annotations: [
-            { xref: 'paper', yref: 'y', x: 0.98, y: indicatorY + 0.1, xanchor: 'right', yanchor: 'bottom', dx: -15, dy: 20, showarrow: true, arrowhead: 2, arrowsize: 10, arrowcolor: '#fbbf24', arrowwidth: 2, text: `<b>${currentStateNameLocal}</b><br>State Rate: ${suicideRate.toFixed(1)}`, bgcolor: 'rgba(251, 191, 36, 0.2)', font: { color: '#fbbf24', size: 12, family: 'sans-serif' }, bordercolor: '#fbbf24', borderwidth: 2, borderpad: 8 }
+            { xref: 'paper', yref: 'paper', x: 0.99, y: 0.98, xanchor: 'right', yanchor: 'top', showarrow: false, align: 'right', text: `<b>${currentStateNameLocal}</b><br>Suicide rate: ${suicideRate.toFixed(1)} per 100k`, bgcolor: 'rgba(17,24,39,0.95)', font: { color: '#fbbf24', size: 12, family: 'sans-serif' }, bordercolor: '#fbbf24', borderwidth: 1, borderpad: 6 }
           ]
         });
 
@@ -247,20 +240,6 @@
         div.on('plotly_click', (eventData) => scheduleStateUpdate(eventData.points[0].location, eventData.points[0].location, 'click'));
       });
 
-      lineDiv.on('plotly_hover', (eventData) => {
-        const targetRate = Number(eventData.points[0].y);
-        const scatterTrace = scatterDiv.data[0];
-        const scatterRates = scatterTrace.y || [];
-        const scatterStates = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[0] : row);
-        const scatterStateCodes = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[1] : row);
-        let closestIndex = 0;
-        let closestDistance = Number.POSITIVE_INFINITY;
-        scatterRates.forEach((value, index) => {
-          const distance = Math.abs(Number(value) - targetRate);
-          if (distance < closestDistance) { closestDistance = distance; closestIndex = index; }
-        });
-        scheduleStateUpdate(scatterStateCodes[closestIndex], scatterStates[closestIndex] || 'Closest state');
-      });
       lineDiv.on('plotly_unhover', () => {
         if (!locked) {
           currentStateCode = null;
@@ -268,20 +247,6 @@
           clearStateVisuals();
           renderSummary();
         }
-      });
-      lineDiv.on('plotly_click', (eventData) => {
-        const targetRate = Number(eventData.points[0].y);
-        const scatterTrace = scatterDiv.data[0];
-        const scatterRates = scatterTrace.y || [];
-        const scatterStates = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[0] : row);
-        const scatterStateCodes = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[1] : row);
-        let closestIndex = 0;
-        let closestDistance = Number.POSITIVE_INFINITY;
-        scatterRates.forEach((value, index) => {
-          const distance = Math.abs(Number(value) - targetRate);
-          if (distance < closestDistance) { closestDistance = distance; closestIndex = index; }
-        });
-        scheduleStateUpdate(scatterStateCodes[closestIndex], scatterStates[closestIndex] || 'Closest state', 'click');
       });
 
       if (barDiv) {

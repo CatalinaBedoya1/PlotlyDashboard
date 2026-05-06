@@ -485,13 +485,8 @@ def build_html_dashboard(scatter_html: str, line_html: str, map1_html: str, map2
 
         Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
         Plotly.relayout(lineDiv, {
-          shapes: [
-            { type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: suicideRate, y1: suicideRate, line: { color: 'rgba(251, 191, 36, 0.2)', width: 16 } },
-            { type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: suicideRate, y1: suicideRate, line: { color: '#fbbf24', width: 3, dash: 'dash' } }
-          ],
           annotations: [
-            { xref: 'paper', yref: 'y', x: 0.98, y: suicideRate, xanchor: 'right', yanchor: 'middle', showarrow: false, text: '◆', font: { size: 24, color: '#fbbf24' } },
-            { xref: 'paper', yref: 'y', x: 0.98, y: suicideRate, xanchor: 'right', yanchor: 'bottom', dx: -8, dy: 8, showarrow: true, arrowhead: 0, arrowsize: 0, text: `${currentStateNameLocal}<br>${suicideRate.toFixed(1)}`, bgcolor: 'rgba(17,24,39,0.95)', font: { color: '#fbbf24', size: 11 }, bordercolor: '#fbbf24', borderwidth: 1, borderpad: 4 }
+            { xref: 'paper', yref: 'paper', x: 0.99, y: 0.98, xanchor: 'right', yanchor: 'top', showarrow: false, align: 'right', text: `<b>${currentStateNameLocal}</b><br>Suicide rate: ${suicideRate.toFixed(1)} per 100k`, bgcolor: 'rgba(17,24,39,0.95)', font: { color: '#fbbf24', size: 12, family: 'sans-serif' }, bordercolor: '#fbbf24', borderwidth: 1, borderpad: 6 }
           ]
         });
 
@@ -552,20 +547,6 @@ def build_html_dashboard(scatter_html: str, line_html: str, map1_html: str, map2
         div.on('plotly_click', (eventData) => scheduleStateUpdate(eventData.points[0].location, eventData.points[0].location, 'click'));
       });
 
-      lineDiv.on('plotly_hover', (eventData) => {
-        const targetRate = Number(eventData.points[0].y);
-        const scatterTrace = scatterDiv.data[0];
-        const scatterRates = scatterTrace.y || [];
-        const scatterStates = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[0] : row);
-        const scatterStateCodes = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[1] : row);
-        let closestIndex = 0;
-        let closestDistance = Number.POSITIVE_INFINITY;
-        scatterRates.forEach((value, index) => {
-          const distance = Math.abs(Number(value) - targetRate);
-          if (distance < closestDistance) { closestDistance = distance; closestIndex = index; }
-        });
-        scheduleStateUpdate(scatterStateCodes[closestIndex], scatterStates[closestIndex] || 'Closest state');
-      });
       lineDiv.on('plotly_unhover', () => {
         if (!locked) {
           currentStateCode = null;
@@ -573,20 +554,6 @@ def build_html_dashboard(scatter_html: str, line_html: str, map1_html: str, map2
           clearStateVisuals();
           renderSummary();
         }
-      });
-      lineDiv.on('plotly_click', (eventData) => {
-        const targetRate = Number(eventData.points[0].y);
-        const scatterTrace = scatterDiv.data[0];
-        const scatterRates = scatterTrace.y || [];
-        const scatterStates = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[0] : row);
-        const scatterStateCodes = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[1] : row);
-        let closestIndex = 0;
-        let closestDistance = Number.POSITIVE_INFINITY;
-        scatterRates.forEach((value, index) => {
-          const distance = Math.abs(Number(value) - targetRate);
-          if (distance < closestDistance) { closestDistance = distance; closestIndex = index; }
-        });
-        scheduleStateUpdate(scatterStateCodes[closestIndex], scatterStates[closestIndex] || 'Closest state', 'click');
       });
 
       if (barDiv) {
