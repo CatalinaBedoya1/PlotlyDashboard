@@ -1,0 +1,646 @@
+from pathlib import Path
+import json
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+
+# DATA SOURCES:
+# - Scatterplot & Maps: data-table-2.csv (suicide rates), fbi_state_crime-2010-2024.csv (homicide rates), raw_data-2.csv (healthcare coverage)
+# - Line Chart: suicide-rate-vs-income-inequality.csv
+# - Bar Chart (Domestic Violence): ENDGBV__The_Intersection_of_Domestic_Violence,_Race_Ethnicity_and_Sex_20260430.xlsx (optional, Excel file)
+
+
+OUTPUT_HTML = Path(__file__).with_name("scatterplot_dashboard.html")
+SCATTER_DIV_ID = "violence-exposure-scatter"
+LINE_DIV_ID = "us-suicide-rates-line"
+MAP1_DIV_ID = "suicide-rate-map"
+MAP2_DIV_ID = "murder-rate-map"
+MAP3_DIV_ID = "coverage-map"
+BAR_DIV_ID = "domestic-violence-bar"
+SUMMARY_DIV_ID = "dashboard-selection-summary"
+
+STATE_ABBREV_TO_NAME = {
+  "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+  "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+  "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+  "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+  "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+  "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
+  "WI": "Wisconsin", "WY": "Wyoming",
+}
+
+STATE_NAME_TO_ABBREV = {state.upper(): abbrev for abbrev, state in STATE_ABBREV_TO_NAME.items()}
+
+
+def build_data() -> pd.DataFrame:
+  suicide_df = pd.read_csv(Path(__file__).with_name("data-table-2.csv"))
+  suicide_df = suicide_df[(suicide_df["YEAR"] == 2024) & (suicide_df["Location"] != "DC")].copy()
+  suicide_df["state_abbrev"] = suicide_df["Location"].astype(str).str.strip().str.upper()
+  suicide_df["Suicide Rate"] = pd.to_numeric(suicide_df["Death Rate"], errors="coerce")
+  suicide_df = suicide_df[["state_abbrev", "Suicide Rate"]]
+
+  homicide_df = pd.read_csv(Path(__file__).with_name("fbi_state_crime-2010-2024.csv"))
+  homicide_df["state_abbrev"] = homicide_df["state"].astype(str).str.strip().str.upper().map(STATE_NAME_TO_ABBREV)
+  homicide_df = homicide_df[homicide_df["year"] == 2024][["state_abbrev", "murder_rate"]].dropna().copy()
+  homicide_df = homicide_df.rename(columns={"murder_rate": "Homicide Rate"})
+
+  coverage_df = pd.read_csv(
+    Path(__file__).with_name("raw_data-2.csv"),
+    skiprows=2,
+    usecols=[0, 1],
+    names=["State", "Employer"],
+    encoding="utf-8-sig",
+  )
+  coverage_df["State"] = coverage_df["State"].astype(str).str.strip().str.upper()
+  coverage_df = coverage_df[coverage_df["State"].isin(STATE_NAME_TO_ABBREV)].copy()
+  coverage_df["state_abbrev"] = coverage_df["State"].map(STATE_NAME_TO_ABBREV)
+  coverage_df["Healthcare Coverage"] = pd.to_numeric(coverage_df["Employer"], errors="coerce") * 100
+  coverage_df = coverage_df[["state_abbrev", "Healthcare Coverage"]].dropna()
+
+  merged = suicide_df.merge(homicide_df, on="state_abbrev", how="inner").merge(coverage_df, on="state_abbrev", how="inner")
+  merged["State"] = merged["state_abbrev"].map(STATE_ABBREV_TO_NAME)
+  merged = merged[["State", "state_abbrev", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"]].sort_values("State").reset_index(drop=True)
+  merged = merged.rename(columns={"state_abbrev": "State Code"})
+  return merged
+
+
+def build_figure(df: pd.DataFrame) -> go.Figure:
+    fig = px.scatter(
+        df,
+        x="Homicide Rate",
+        y="Suicide Rate",
+        color="Healthcare Coverage",
+        size="Healthcare Coverage",
+        hover_name="State",
+        hover_data={
+            "State Code": True,
+            "Healthcare Coverage": ":.1f",
+            "Homicide Rate": ":.2f",
+            "Suicide Rate": ":.2f",
+        },
+        custom_data=["State", "State Code", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"],
+        color_continuous_scale="Blues",
+        title="Violence Exposure (Homicide) ↔ Suicide Rates (Interactive) — U.S. States",
+    )
+    fig.update_layout(
+        legend_title_text="Healthcare Coverage (%)",
+        margin=dict(l=10, r=10, t=50, b=18),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#0f172a",
+        font=dict(family="Georgia, serif", color="#f3f4f6"),
+        title_font=dict(color="#f3f4f6", family="Georgia, serif", size=18),
+      hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+        hovermode="closest",
+    )
+    fig.update_traces(marker=dict(line=dict(width=1, color="#f3f4f6")))
+    fig.update_traces(
+    selected=dict(marker=dict(size=16, color="#1f6feb")),
+    unselected=dict(marker=dict(opacity=0.35))
+)
+
+    fig.update_xaxes(
+        gridcolor='rgba(255,255,255,0.08)',
+        zerolinecolor='rgba(255,255,255,0.15)'
+    )
+
+    fig.update_yaxes(
+        gridcolor='rgba(255,255,255,0.08)',
+        zerolinecolor='rgba(255,255,255,0.15)'
+    )
+
+    return fig
+
+
+def build_line_figure() -> go.Figure:
+    data = pd.read_csv(Path(__file__).with_name("suicide-rate-vs-income-inequality.csv"))
+    us = data[data["Entity"] == "United States"].copy()
+    us["Year"] = pd.to_numeric(us["Year"])
+    us["Suicide rate"] = pd.to_numeric(us["Suicide rate"], errors="coerce")
+    us["Gini coefficient"] = pd.to_numeric(us["Gini coefficient"], errors="coerce")
+    window = us[(us["Year"] >= 1980) & (us["Year"] <= 2022)].sort_values("Year")
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=window["Year"],
+            y=window["Suicide rate"],
+            mode="lines+markers",
+            name="Suicide Rate",
+            line=dict(color="crimson", width=3),
+            marker=dict(size=7),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=window["Year"],
+            y=window["Gini coefficient"],
+            mode="lines+markers",
+            name="Gini Coefficient",
+            line=dict(color="darkorange", width=3),
+            marker=dict(size=7),
+            yaxis="y2",
+        )
+    )
+    fig.update_layout(
+        title="US Suicide Rate vs Income Inequality (2000-2022)",
+        xaxis_title="Year",
+        xaxis=dict(range=[2000, 2022]),
+        yaxis=dict(title=dict(text="Suicide Rate (per 100,000)", font=dict(color="crimson")), tickfont=dict(color="crimson")),
+        yaxis2=dict(
+            title=dict(text="Gini Coefficient (Income Inequality)", font=dict(color="darkorange")),
+            tickfont=dict(color="darkorange"),
+            overlaying="y",
+            side="right",
+        ),
+        template="plotly_white",
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=0.98, xanchor="left", x=0),
+        height=380,
+        margin=dict(l=8, r=8, t=58, b=12),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#0f172a",
+        font=dict(family="Georgia, serif", color="#f3f4f6"),
+        title_font=dict(color="#f3f4f6", family="Georgia, serif", size=16),
+        hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+    )
+    fig.update_xaxes(
+        gridcolor='rgba(255,255,255,0.08)',
+        zerolinecolor='rgba(255,255,255,0.15)'
+    )
+
+    fig.update_yaxes(
+        gridcolor='rgba(255,255,255,0.08)',
+        zerolinecolor='rgba(255,255,255,0.15)'
+    )
+    return fig
+
+
+def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
+    state_abbrev = {
+        "ALABAMA": "AL", "ALASKA": "AK", "ARIZONA": "AZ", "ARKANSAS": "AR",
+        "CALIFORNIA": "CA", "COLORADO": "CO", "CONNECTICUT": "CT", "DELAWARE": "DE",
+        "FLORIDA": "FL", "GEORGIA": "GA", "HAWAII": "HI", "IDAHO": "ID",
+        "ILLINOIS": "IL", "INDIANA": "IN", "IOWA": "IA", "KANSAS": "KS",
+        "KENTUCKY": "KY", "LOUISIANA": "LA", "MAINE": "ME", "MARYLAND": "MD",
+        "MASSACHUSETTS": "MA", "MICHIGAN": "MI", "MINNESOTA": "MN", "MISSISSIPPI": "MS",
+        "MISSOURI": "MO", "MONTANA": "MT", "NEBRASKA": "NE", "NEVADA": "NV",
+        "NEW HAMPSHIRE": "NH", "NEW JERSEY": "NJ", "NEW MEXICO": "NM", "NEW YORK": "NY",
+        "NORTH CAROLINA": "NC", "NORTH DAKOTA": "ND", "OHIO": "OH", "OKLAHOMA": "OK",
+        "OREGON": "OR", "PENNSYLVANIA": "PA", "RHODE ISLAND": "RI", "SOUTH CAROLINA": "SC",
+        "SOUTH DAKOTA": "SD", "TENNESSEE": "TN", "TEXAS": "TX", "UTAH": "UT",
+        "VERMONT": "VT", "VIRGINIA": "VA", "WASHINGTON": "WA", "WEST VIRGINIA": "WV",
+        "WISCONSIN": "WI", "WYOMING": "WY",
+    }
+    name_to_abbrev = {
+        "Alabama": "AL", "Alaska": "AK", "Arizona": "AZ", "Arkansas": "AR",
+        "California": "CA", "Colorado": "CO", "Connecticut": "CT", "Delaware": "DE",
+        "Florida": "FL", "Georgia": "GA", "Hawaii": "HI", "Idaho": "ID",
+        "Illinois": "IL", "Indiana": "IN", "Iowa": "IA", "Kansas": "KS",
+        "Kentucky": "KY", "Louisiana": "LA", "Maine": "ME", "Maryland": "MD",
+        "Massachusetts": "MA", "Michigan": "MI", "Minnesota": "MN", "Mississippi": "MS",
+        "Missouri": "MO", "Montana": "MT", "Nebraska": "NE", "Nevada": "NV",
+        "New Hampshire": "NH", "New Jersey": "NJ", "New Mexico": "NM", "New York": "NY",
+        "North Carolina": "NC", "North Dakota": "ND", "Ohio": "OH", "Oklahoma": "OK",
+        "Oregon": "OR", "Pennsylvania": "PA", "Rhode Island": "RI", "South Carolina": "SC",
+        "South Dakota": "SD", "Tennessee": "TN", "Texas": "TX", "Utah": "UT",
+        "Vermont": "VT", "Virginia": "VA", "Washington": "WA", "West Virginia": "WV",
+        "Wisconsin": "WI", "Wyoming": "WY",
+    }
+
+    df_suicide = pd.read_csv(Path(__file__).with_name("data-table-2.csv"))
+    df_suicide = df_suicide[df_suicide["Location"] != "District of Columbia"].copy()
+    df_suicide["Death Rate"] = pd.to_numeric(df_suicide["Death Rate"], errors="coerce")
+    df_suicide = df_suicide.rename(columns={"Location": "state_abbrev", "Death Rate": "Suicide_Rate", "YEAR": "year"})
+    df_suicide_2024 = df_suicide[df_suicide["year"] == 2024][["state_abbrev", "Suicide_Rate"]].copy()
+
+    df_fbi = pd.read_csv(Path(__file__).with_name("fbi_state_crime-2010-2024.csv"))
+    df_fbi["state_abbrev"] = df_fbi["state"].map(state_abbrev)
+    df_fbi_2024 = df_fbi[df_fbi["year"] == 2024][["state_abbrev", "murder_rate"]].dropna().copy()
+
+    df_kff = pd.read_csv(Path(__file__).with_name("raw_data-2.csv"), skiprows=2, usecols=[0, 1], names=["State", "Employer_Coverage"], encoding="utf-8-sig")
+    df_kff = df_kff[df_kff["State"].isin(name_to_abbrev.keys())].copy()
+    df_kff["state_abbrev"] = df_kff["State"].map(name_to_abbrev)
+    df_kff["Employer_Coverage"] = pd.to_numeric(df_kff["Employer_Coverage"], errors="coerce")
+    df_kff["Employer_Coverage_Pct"] = (df_kff["Employer_Coverage"] * 100).round(1)
+    df_kff_2024 = df_kff[["state_abbrev", "Employer_Coverage_Pct"]].dropna().copy()
+
+    merged = df_suicide_2024.merge(df_fbi_2024, on="state_abbrev", how="inner").merge(df_kff_2024, on="state_abbrev", how="inner")
+    common_geo = dict(scope="usa", showlakes=True, lakecolor="lightblue")
+    common_layout = dict(
+      margin=dict(l=6, r=6, t=40, b=6),
+      paper_bgcolor="rgba(0,0,0,0)",
+      font=dict(family="Georgia, serif", color="#f3f4f6"),
+      title_font=dict(color="#f3f4f6", family="Georgia, serif", size=14),
+      hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+    )
+
+    fig_suicide = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["Suicide_Rate"], locationmode="USA-states", colorscale="YlOrRd", colorbar=dict(title="Rate", len=0.75), hovertemplate="<b>%{location}</b><br>Suicide Rate: %{z:.1f} per 100k<extra></extra>"))
+    fig_suicide.update_geos(**common_geo)
+    fig_suicide.update_layout(title="Map 1: Suicide Rate (2024)", **common_layout)
+
+    fig_murder = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["murder_rate"], locationmode="USA-states", colorscale="Purples", colorbar=dict(title="Rate", len=0.75), hovertemplate="<b>%{location}</b><br>Murder Rate: %{z:.2f} per 100k<extra></extra>"))
+    fig_murder.update_geos(**common_geo)
+    fig_murder.update_layout(title="Map 2: Murder Rate (2024)", **common_layout)
+
+    fig_coverage = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["Employer_Coverage_Pct"], locationmode="USA-states", colorscale="Blues", colorbar=dict(title="%", len=0.75), hovertemplate="<b>%{location}</b><br>Employer Coverage: %{z:.1f}%<extra></extra>"))
+    fig_coverage.update_geos(**common_geo)
+    fig_coverage.update_layout(title="Map 3: Employer Health Coverage (2024)", **common_layout)
+    
+    for fig in [fig_suicide, fig_murder, fig_coverage]:
+        fig.update_geos(
+            bgcolor='#0f172a',
+            lakecolor='#111827'
+        )
+    return fig_suicide, fig_murder, fig_coverage
+
+
+def build_domestic_violence_figure() -> go.Figure | None:
+    path = Path(__file__).with_name("ENDGBV__The_Intersection_of_Domestic_Violence,_Race_Ethnicity_and_Sex_20260430.xlsx")
+    if not path.exists():
+        return None
+
+    try:
+        df = pd.read_excel(path, sheet_name="Data")
+        race_ts = df[
+            df["Victim Race"].notna()
+            & (df["Victim Race"].astype(str).str.strip() != "")
+            & df["Report Date"].notna()
+            & (df["Report Date"] >= pd.Timestamp("2020-01-01"))
+        ].copy()
+        race_ts["Victim Race"] = race_ts["Victim Race"].astype(str).str.strip().str.upper()
+        race_ts["Victim Race"] = race_ts["Victim Race"].replace({"AMERICAN INDIAN/ALASKAN NATIVE": "OTHER", "ASIAN / PACIFIC ISLANDER": "OTHER"})
+        race_ts["YearMonth"] = race_ts["Report Date"].dt.to_period("M").dt.to_timestamp()
+        monthly = race_ts.groupby(["YearMonth", "Victim Race"]).size().unstack(fill_value=0).sort_index()
+        race_order = ["BLACK", "WHITE", "OTHER", "WHITE HISPANIC", "BLACK HISPANIC"]
+        monthly = monthly.reindex(columns=[c for c in race_order if c in monthly.columns])
+
+        fig = go.Figure()
+        color_map = {"WHITE": "#1f77b4", "BLACK": "#ff7f0e", "OTHER": "#9467bd", "HISPANIC": "#d62728", "BLACK HISPANIC": "#17becf", "WHITE HISPANIC": "#8c564b"}
+        for race in monthly.columns:
+            fig.add_trace(go.Bar(x=monthly.index, y=monthly[race], name=race, marker_color=color_map.get(race, "#7f7f7f")))
+
+            fig.update_layout(
+              title="Domestic Violence Victims Over Time by Race/Ethnicity (2020-Present)",
+              xaxis_title="Report Month",
+              yaxis_title="Number of Victims",
+              template="plotly_white",
+              hovermode="x unified",
+              legend=dict(orientation="h", x=0, y=1.02, xanchor="left", yanchor="bottom"),
+              height=280,
+              barmode="stack",
+              margin=dict(l=8, r=8, t=70, b=8),
+              paper_bgcolor="rgba(0,0,0,0)",
+              plot_bgcolor="#0f172a",
+              font=dict(family="Georgia, serif", color="#f3f4f6"),
+              title_font=dict(color="#f3f4f6", family="Georgia, serif", size=14),
+              hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+        )
+        return fig
+    except Exception as exc:
+        print(f"Warning: Could not load domestic violence data: {exc}")
+        return None
+
+
+def build_html_dashboard(scatter_html: str, line_html: str, map1_html: str, map2_html: str, map3_html: str, dv_html: str | None = None) -> str:
+    # Use empty placeholder if no DV chart available
+    bar_html = dv_html if dv_html else ""
+
+    template = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Scatterplot Dashboard</title>
+  <style>
+    :root { --bg:#0b1120; --panel:#111827; --ink:#f3f4f6; --muted:#9ca3af; --accent:#3b82f6; --border:rgba(255,255,255,0.08); }
+    * { box-sizing: border-box; }
+   body { margin:0; font-family: Georgia, Cambria, "Times New Roman", Times, serif; color:var(--ink); background: linear-gradient(180deg, #020617 0%, #0f172a 45%, #111827 100%); min-height:100vh; }
+    .wrap { max-width:1600px; margin:0 auto; padding:8px; }
+    .hero, .section { background:var(--panel); border:1px solid var(--border); border-radius:18px; box-shadow:0 10px 24px rgba(16,42,67,0.06); }
+    .hero { padding:12px; }
+    h1 { margin:0 0 8px; font-size:clamp(2rem, 4vw, 3rem); line-height:1.05; }
+    .subtitle { margin:0; color:var(--muted); }
+    .section { margin-top:10px; padding:6px; }
+    .two-up, .three-up { display:grid; gap:10px; }
+    .two-up { grid-template-columns:1fr 1fr; }
+    .three-up { grid-template-columns:1fr 1fr 1fr; }
+    .chart-shell { display:grid; grid-template-columns:180px minmax(0,1fr); gap:8px; align-items:start; }
+    .card { background:rgba(255,255,255,0.92); border:1px solid var(--border); border-radius:14px; padding:10px; }
+    .eyebrow { display:inline-block; margin-bottom:8px; font-size:0.8rem; text-transform:uppercase; color:var(--accent); font-weight:700; letter-spacing:0.08em; }
+    .card p { margin:0; color:#243b53; line-height:1.35; font-size:0.98rem; }
+    .chart-wrap { background:#0f172a; border:1px solid var(--border); border-radius:18px; overflow:hidden; padding:2px; }
+    .chart-wrap .plot { width:100%; }
+    .chart-wrap-line .plot { min-height:280px; }
+    .chart-wrap-scatter .plot { min-height:320px; }
+    #domestic-violence-bar { min-height:280px; padding-top: 12px; }
+    /* Override Plotly inline heights for tighter layout */
+    .chart-wrap .plot > .plotly-graph-div { height: auto !important; min-height: 0 !important; }
+    /* Ensure the domestic violence plot fits the intended compact height */
+    div.plot#domestic-violence-bar > .plotly-graph-div, #domestic-violence-bar.plotly-graph-div { height: 280px !important; }
+    .finding-card { background:#111827; border:1px solid var(--border); border-radius:12px; padding:10px 12px; }
+    .finding-card p { margin:0; color:#d1d5db; line-height:1.4; }
+    @media (max-width:900px) { .two-up, .three-up, .chart-shell { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="hero">
+      <h1>Tracing the Links: Healthcare, Violence, and Suicide in the U.S.</h1>
+      <p class="subtitle">How are healthcare availability and exposure to violence associated with suicide rates across the United States over time?</p>
+    </section>
+
+
+    <section class="section">
+      <div class="two-up">
+        <div>
+          <div class="chart-wrap chart-wrap-scatter"><div class="plot">__SCATTER_HTML__</div></div>
+        </div>
+        <div>
+          <div class="chart-wrap chart-wrap-line"><div class="plot">__LINE_HTML__</div></div>
+          <div style="height:8px"></div>
+          <div class="chart-wrap"><div class="plot">__BAR_HTML__</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="three-up">
+        <div class="chart-wrap"><div class="plot">__MAP1_HTML__</div></div>
+        <div class="chart-wrap"><div class="plot">__MAP2_HTML__</div></div>
+        <div class="chart-wrap"><div class="plot">__MAP3_HTML__</div></div>
+      </div>
+    </section>
+
+    <script>
+    (() => {
+      const scatterDiv = document.getElementById(__SCATTER_ID__);
+      const lineDiv = document.getElementById(__LINE_ID__);
+      const map1Div = document.getElementById(__MAP1_ID__);
+      const map2Div = document.getElementById(__MAP2_ID__);
+      const map3Div = document.getElementById(__MAP3_ID__);
+      const barDiv = document.getElementById(__BAR_ID__);
+      const summaryDiv = document.getElementById(__SUMMARY_ID__);
+
+      if (!scatterDiv || !lineDiv || !map1Div || !map2Div || !map3Div) return;
+
+      const mapDivs = [map1Div, map2Div, map3Div];
+      const mapMetrics = ['Suicide rate', 'Murder rate', 'Employer coverage'];
+      const stateIndexByCode = new Map((scatterDiv.data[0].customdata || []).map((row, index) => [row[1], index]));
+      
+      // Build lookup table for state suicide rates from scatter plot
+      const suicideRateLookup = {};
+      (scatterDiv.data[0].customdata || []).forEach((row, index) => {
+        const stateCode = row[1];
+        const yValue = scatterDiv.data[0].y[index];
+        suicideRateLookup[stateCode] = yValue;
+      });
+      
+      // Build lookup tables for map values
+      const mapValueLookups = mapDivs.map((div) => {
+        const locations = div.data[0].locations || [];
+        const values = div.data[0].z || [];
+        const lookup = {};
+        locations.forEach((loc, idx) => {
+          lookup[loc] = Number(values[idx]);
+        });
+        return lookup;
+      });
+
+      const stateMapCenters = {
+        AL: { lat: 32.8, lon: -86.7, scale: 4.9 }, AK: { lat: 64.2, lon: -152.0, scale: 2.6 },
+        AZ: { lat: 34.2, lon: -111.9, scale: 5.1 }, AR: { lat: 35.1, lon: -92.4, scale: 5.0 },
+        CA: { lat: 37.2, lon: -119.5, scale: 4.5 }, CO: { lat: 38.9, lon: -105.6, scale: 5.0 },
+        CT: { lat: 41.6, lon: -72.7, scale: 6.3 }, DE: { lat: 39.0, lon: -75.5, scale: 6.5 },
+        FL: { lat: 27.8, lon: -81.7, scale: 4.3 }, GA: { lat: 32.7, lon: -83.4, scale: 4.9 },
+        HI: { lat: 20.9, lon: -157.6, scale: 3.5 }, ID: { lat: 44.2, lon: -114.4, scale: 4.9 },
+        IL: { lat: 40.0, lon: -89.2, scale: 5.1 }, IN: { lat: 39.9, lon: -86.3, scale: 5.3 },
+        IA: { lat: 42.1, lon: -93.5, scale: 5.2 }, KS: { lat: 38.5, lon: -98.2, scale: 4.8 },
+        KY: { lat: 37.5, lon: -85.3, scale: 5.0 }, LA: { lat: 31.2, lon: -92.1, scale: 4.7 },
+        ME: { lat: 45.2, lon: -69.0, scale: 4.8 }, MD: { lat: 39.0, lon: -76.7, scale: 6.0 },
+        MA: { lat: 42.3, lon: -71.8, scale: 6.2 }, MI: { lat: 44.3, lon: -85.4, scale: 4.6 },
+        MN: { lat: 46.0, lon: -94.3, scale: 4.6 }, MS: { lat: 32.7, lon: -89.7, scale: 4.9 },
+        MO: { lat: 38.5, lon: -92.5, scale: 4.9 }, MT: { lat: 47.0, lon: -109.6, scale: 4.2 },
+        NE: { lat: 41.5, lon: -99.9, scale: 4.9 }, NV: { lat: 39.3, lon: -116.7, scale: 4.9 },
+        NH: { lat: 43.9, lon: -71.6, scale: 6.0 }, NJ: { lat: 40.1, lon: -74.5, scale: 6.1 },
+        NM: { lat: 34.4, lon: -106.1, scale: 4.9 }, NY: { lat: 42.9, lon: -75.5, scale: 4.8 },
+        NC: { lat: 35.5, lon: -79.0, scale: 5.0 }, ND: { lat: 47.5, lon: -100.5, scale: 4.7 },
+        OH: { lat: 40.3, lon: -82.8, scale: 5.2 }, OK: { lat: 35.6, lon: -97.5, scale: 4.9 },
+        OR: { lat: 44.0, lon: -120.6, scale: 4.7 }, PA: { lat: 40.8, lon: -77.7, scale: 5.1 },
+        RI: { lat: 41.7, lon: -71.5, scale: 6.5 }, SC: { lat: 33.8, lon: -80.9, scale: 5.2 },
+        SD: { lat: 44.4, lon: -100.0, scale: 4.8 }, TN: { lat: 35.9, lon: -86.4, scale: 5.0 },
+        TX: { lat: 31.0, lon: -99.3, scale: 3.9 }, UT: { lat: 39.3, lon: -111.7, scale: 5.1 },
+        VT: { lat: 44.0, lon: -72.7, scale: 6.1 }, VA: { lat: 37.6, lon: -78.7, scale: 5.2 },
+        WA: { lat: 47.4, lon: -120.7, scale: 4.8 }, WV: { lat: 38.6, lon: -80.6, scale: 5.3 },
+        WI: { lat: 44.6, lon: -89.8, scale: 4.9 }, WY: { lat: 43.0, lon: -107.6, scale: 4.7 },
+      };
+
+      const defaultMapView = { lat: 39.5, lon: -98.35, scale: 2.7 };
+
+      const applyMapZoom = (stateCode) => {
+        const view = stateMapCenters[stateCode] || defaultMapView;
+        mapDivs.forEach((div) => {
+          Plotly.relayout(div, {
+            'geo.center.lat': view.lat,
+            'geo.center.lon': view.lon,
+            'geo.projection.scale': view.scale,
+          });
+        });
+      };
+      
+      let currentStateCode = null;
+      let currentStateName = null;
+      let currentTimeLabel = null;
+      let pendingStateUpdate = null;
+      let debounceTimer = null;
+      let locked = false;
+
+      const setSummary = (text) => { if (summaryDiv) summaryDiv.textContent = text; };
+      const renderSummary = () => {
+        if (currentStateName && currentTimeLabel) setSummary(`Selected state: ${currentStateName} • Active month: ${currentTimeLabel}`);
+        else if (currentStateName) setSummary(`Selected state: ${currentStateName}`);
+        else if (currentTimeLabel) setSummary(`Bar chart focus: ${currentTimeLabel}`);
+        else setSummary('Hover any chart to sync the selection across the dashboard.');
+      };
+      const clearStateVisuals = () => {
+        Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
+        Plotly.relayout(lineDiv, { shapes: [], annotations: [] });
+        mapDivs.forEach((div) => Plotly.relayout(div, { annotations: [] }));
+        applyMapZoom(null);
+      };
+      const flushStateUpdate = () => {
+        if (!pendingStateUpdate) return;
+        const stateCode = pendingStateUpdate;
+        const scatterIndex = stateIndexByCode.get(stateCode);
+        pendingStateUpdate = null;
+        if (scatterIndex === undefined) return;
+
+        currentStateCode = stateCode;
+        const scatterTrace = scatterDiv.data[0];
+        const currentStateNameLocal = currentStateName || (scatterTrace.customdata?.[scatterIndex]?.[0] ?? stateCode);
+        currentStateName = currentStateNameLocal;
+        const suicideRate = Number(suicideRateLookup[stateCode] || 0);
+
+        applyMapZoom(stateCode);
+
+        Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
+        Plotly.relayout(lineDiv, {
+          shapes: [
+            { type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: suicideRate, y1: suicideRate, line: { color: 'rgba(251, 191, 36, 0.2)', width: 16 } },
+            { type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: suicideRate, y1: suicideRate, line: { color: '#fbbf24', width: 3, dash: 'dash' } }
+          ],
+          annotations: [
+            { xref: 'paper', yref: 'y', x: 0.98, y: suicideRate, xanchor: 'right', yanchor: 'middle', showarrow: false, text: '◆', font: { size: 24, color: '#fbbf24' } },
+            { xref: 'paper', yref: 'y', x: 0.98, y: suicideRate, xanchor: 'right', yanchor: 'bottom', dx: -8, dy: 8, showarrow: true, arrowhead: 0, arrowsize: 0, text: `${currentStateNameLocal}<br>${suicideRate.toFixed(1)}`, bgcolor: 'rgba(17,24,39,0.95)', font: { color: '#fbbf24', size: 11 }, bordercolor: '#fbbf24', borderwidth: 1, borderpad: 4 }
+          ]
+        });
+
+        mapDivs.forEach((div, idx) => {
+          const rawMetricValue = mapValueLookups[idx][stateCode];
+          const metricValue = Number.isFinite(rawMetricValue) ? rawMetricValue : null;
+          Plotly.relayout(div, {
+            annotations: [{ xref: 'paper', yref: 'paper', x: 0.02, y: 0.98, xanchor: 'left', yanchor: 'top', showarrow: false, text: metricValue === null ? `${currentStateNameLocal}` : `${currentStateNameLocal}<br>${mapMetrics[idx]}: ${metricValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}`, bgcolor: 'rgba(17,24,39,0.92)', font: { color: '#f3f4f6' }, bordercolor: '#3b82f6', borderwidth: 1 }],
+          });
+        });
+
+        renderSummary();
+      };
+      const scheduleStateUpdate = (stateCode, stateName, source = 'hover') => {
+        if (locked && source === 'hover') return;
+        pendingStateUpdate = stateCode;
+        if (stateName) currentStateName = stateName;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (source === 'click') {
+          flushStateUpdate();
+          return;
+        }
+        debounceTimer = setTimeout(flushStateUpdate, 50);
+      };
+
+      const lockToggle = document.getElementById('lock-toggle');
+      if (lockToggle) {
+        lockToggle.onclick = () => {
+          locked = !locked;
+          lockToggle.textContent = locked ? 'Unlock selection' : 'Lock selection';
+        };
+      }
+      const clearSelectionButton = document.getElementById('clear-selection');
+      if (clearSelectionButton) {
+        clearSelectionButton.onclick = () => {
+          currentStateCode = null;
+          currentStateName = null;
+          currentTimeLabel = null;
+          pendingStateUpdate = null;
+          clearStateVisuals();
+          renderSummary();
+        };
+      }
+
+      scatterDiv.on('plotly_hover', (eventData) => {
+        const point = eventData.points[0];
+        const customData = point.customdata || [];
+        scheduleStateUpdate(customData[1], customData[0], 'hover');
+      });
+      scatterDiv.on('plotly_click', (eventData) => {
+        const point = eventData.points[0];
+        const customData = point.customdata || [];
+        scheduleStateUpdate(customData[1], customData[0], 'click');
+      });
+
+      mapDivs.forEach((div) => {
+        div.on('plotly_hover', (eventData) => scheduleStateUpdate(eventData.points[0].location, eventData.points[0].location, 'hover'));
+        div.on('plotly_click', (eventData) => scheduleStateUpdate(eventData.points[0].location, eventData.points[0].location, 'click'));
+      });
+
+      lineDiv.on('plotly_hover', (eventData) => {
+        const targetRate = Number(eventData.points[0].y);
+        const scatterTrace = scatterDiv.data[0];
+        const scatterRates = scatterTrace.y || [];
+        const scatterStates = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[0] : row);
+        const scatterStateCodes = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[1] : row);
+        let closestIndex = 0;
+        let closestDistance = Number.POSITIVE_INFINITY;
+        scatterRates.forEach((value, index) => {
+          const distance = Math.abs(Number(value) - targetRate);
+          if (distance < closestDistance) { closestDistance = distance; closestIndex = index; }
+        });
+        scheduleStateUpdate(scatterStateCodes[closestIndex], scatterStates[closestIndex] || 'Closest state');
+      });
+      lineDiv.on('plotly_unhover', () => {
+        if (!locked) {
+          currentStateCode = null;
+          currentStateName = null;
+          clearStateVisuals();
+          renderSummary();
+        }
+      });
+      lineDiv.on('plotly_click', (eventData) => {
+        const targetRate = Number(eventData.points[0].y);
+        const scatterTrace = scatterDiv.data[0];
+        const scatterRates = scatterTrace.y || [];
+        const scatterStates = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[0] : row);
+        const scatterStateCodes = (scatterTrace.customdata || []).map((row) => Array.isArray(row) ? row[1] : row);
+        let closestIndex = 0;
+        let closestDistance = Number.POSITIVE_INFINITY;
+        scatterRates.forEach((value, index) => {
+          const distance = Math.abs(Number(value) - targetRate);
+          if (distance < closestDistance) { closestDistance = distance; closestIndex = index; }
+        });
+        scheduleStateUpdate(scatterStateCodes[closestIndex], scatterStates[closestIndex] || 'Closest state', 'click');
+      });
+
+      if (barDiv) {
+        barDiv.on('plotly_hover', (eventData) => {
+          const point = eventData.points[0];
+          const hoveredDate = new Date(point.x);
+          currentTimeLabel = Number.isNaN(hoveredDate.getTime()) ? String(point.x) : hoveredDate.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+          renderSummary();
+        });
+        barDiv.on('plotly_unhover', () => { currentTimeLabel = null; renderSummary(); });
+      }
+
+      renderSummary();
+    })();
+    </script>
+  </main>
+</body>
+</html>"""
+
+    return (
+        template
+        .replace("__SCATTER_HTML__", scatter_html)
+        .replace("__LINE_HTML__", line_html)
+        .replace("__MAP1_HTML__", map1_html)
+        .replace("__MAP2_HTML__", map2_html)
+        .replace("__MAP3_HTML__", map3_html)
+        .replace("__BAR_HTML__", bar_html)
+        .replace("__SCATTER_ID__", json.dumps(SCATTER_DIV_ID))
+        .replace("__LINE_ID__", json.dumps(LINE_DIV_ID))
+        .replace("__MAP1_ID__", json.dumps(MAP1_DIV_ID))
+        .replace("__MAP2_ID__", json.dumps(MAP2_DIV_ID))
+        .replace("__MAP3_ID__", json.dumps(MAP3_DIV_ID))
+        .replace("__BAR_ID__", json.dumps(BAR_DIV_ID))
+        .replace("__SUMMARY_ID__", json.dumps(SUMMARY_DIV_ID))
+    )
+
+
+def main() -> None:
+    df = build_data()
+    scatter_fig = build_figure(df)
+    line_fig = build_line_figure()
+    map1_fig, map2_fig, map3_fig = build_map_figures()
+    dv_fig = build_domestic_violence_figure()
+
+    scatter_html = scatter_fig.to_html(include_plotlyjs="cdn", full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=SCATTER_DIV_ID)
+    line_html = line_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=LINE_DIV_ID)
+    map1_html = map1_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP1_DIV_ID)
+    map2_html = map2_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP2_DIV_ID)
+    map3_html = map3_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP3_DIV_ID)
+    dv_html = dv_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=BAR_DIV_ID) if dv_fig else None
+
+    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, map1_html, map2_html, map3_html, dv_html), encoding="utf-8")
+    print(f"Wrote {OUTPUT_HTML}")
+
+
+if __name__ == "__main__":
+    main()
