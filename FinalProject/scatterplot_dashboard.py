@@ -629,6 +629,10 @@ def build_html_dashboard(
         currentStateName = currentStateNameLocal;
         const suicideRate = Number(scatterTrace.customdata?.[scatterIndex]?.[4] ?? 0);
 
+        selectedStateIndices = [scatterIndex];
+        selectedStateCodes = [stateCode];
+        selectedStateNames = [currentStateNameLocal];
+
         applyMapZoom(stateCode);
 
                 Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
@@ -690,31 +694,21 @@ def build_html_dashboard(
         const customData = point.customdata || [];
         scheduleStateUpdate(customData[1], customData[0], 'hover');
       });
-      scatterDiv.on('plotly_click', (eventData) => {
+            scatterDiv.on('plotly_click', (eventData) => {
         const point = eventData.points[0];
         const customData = point.customdata || [];
-        const scatterIndex = Number.isInteger(point.pointIndex) ? point.pointIndex : point.pointNumber;
-        selectedStateIndices = Number.isInteger(scatterIndex) ? [scatterIndex] : [];
+        const fallbackIndex = customData[1] ? stateIndexByCode.get(customData[1]) : undefined;
+        const rawIndex = Number.isInteger(point.pointIndex) ? point.pointIndex : point.pointNumber;
+        const scatterIndex = Number.isInteger(rawIndex) ? rawIndex : fallbackIndex;
+        if (!Number.isInteger(scatterIndex)) return;
+
+        selectedStateIndices = [scatterIndex];
         selectedStateCodes = customData[1] ? [customData[1]] : [];
         selectedStateNames = customData[0] ? [customData[0]] : [];
-        Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices.length ? selectedStateIndices : null] }, [0]);
+        Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
         highlightMaps(selectedStateCodes);
-        
-        // Update KPI cards from the clicked state's data
-        const suicideRate = Number(customData[4]);
-        const homicideRate = Number(customData[3]);
-        const coverage = Number(customData[2]);
-        
-        if (Number.isFinite(suicideRate)) {
-          kpiSuicideValue.textContent = formatNumber(suicideRate);
-        }
-        if (Number.isFinite(homicideRate)) {
-          kpiDvValue.textContent = formatNumber(homicideRate);
-        }
-        if (Number.isFinite(coverage)) {
-          kpiCoverageValue.textContent = formatNumber(coverage) + '%';
-        }
-        
+        updateKPIs(selectedStateIndices);
+
         scheduleStateUpdate(customData[1], customData[0], 'click');
       });
 
@@ -796,5 +790,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
 
 
