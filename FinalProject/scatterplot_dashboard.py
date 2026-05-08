@@ -93,7 +93,7 @@ def build_figure(df: pd.DataFrame) -> go.Figure:
     },
     custom_data=["State", "State Code", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"],
     color_continuous_scale="Blues",
-    title="Violence Exposure (Homicide) â†” Suicide Rates (Interactive) â€” U.S. States",
+    title="Violence Exposure (Homicide) vs Suicide Rates (Interactive) - U.S. States",
   )
 
   fig.update_layout(
