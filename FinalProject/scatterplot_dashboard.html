@@ -20,11 +20,11 @@
     .chart-shell { display:grid; grid-template-columns:180px minmax(0,1fr); gap:8px; align-items:start; }
     .card { background:#0f172a; border:1px solid var(--border); border-radius:14px; padding:10px; }
     /* KPI cards in hero */
-    .kpi-row { margin-top:12px; }
-    .kpi-card { background: linear-gradient(180deg, rgba(17,24,39,0.98), rgba(15,23,42,0.98)); padding:14px; border-radius:12px; text-align:left; }
-    .kpi-card .kpi-value { font-size:1.6rem; font-weight:700; color:#f8fafc; margin:6px 0; }
-    .kpi-card .kpi-desc { color:#cbd5e1; font-size:0.9rem; }
-    .eyebrow { display:inline-block; margin-bottom:8px; font-size:0.8rem; text-transform:uppercase; color:var(--accent); font-weight:700; letter-spacing:0.08em; }
+    .kpi-row { margin-top:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    .kpi-card { background: linear-gradient(180deg, rgba(17,24,39,0.98), rgba(15,23,42,0.98)); padding:14px; border-radius:12px; text-align:left; flex:1 1 220px; min-width:220px; }
+    .kpi-card .kpi-value { font-size:1.6rem; font-weight:700; color:#f8fafc; margin:4px 0 2px; }
+    .kpi-card .kpi-desc { color:#cbd5e1; font-size:0.9rem; margin-top:2px; }
+    .eyebrow { display:block; margin-bottom:8px; font-size:0.8rem; text-transform:uppercase; color:var(--accent); font-weight:700; letter-spacing:0.08em; }
     .card p { margin:0; color:#243b53; line-height:1.35; font-size:0.98rem; }
     .chart-wrap { background:#0f172a; border:1px solid var(--border); border-radius:18px; overflow:hidden; padding:2px; }
     .chart-wrap .plot { width:100%; }
@@ -37,6 +37,12 @@
     div.plot#domestic-violence-bar > .plotly-graph-div, #domestic-violence-bar.plotly-graph-div { height: 280px !important; }
     .finding-card { background:#111827; border:1px solid var(--border); border-radius:12px; padding:10px 12px; }
     .finding-card p { margin:0; color:#d1d5db; line-height:1.4; }
+    /* Suicide ticker styling */
+    @keyframes tickerPulse {
+      0%, 100% { transform: scale(1); text-shadow: 0 0 8px rgba(248,113,113,0.45), 0 0 16px rgba(248,113,113,0.24); filter: brightness(1); }
+      50% { transform: scale(1.035); text-shadow: 0 0 12px rgba(248,113,113,0.78), 0 0 26px rgba(248,113,113,0.48); filter: brightness(1.08); }
+    }
+    #suicide-ticker { color: #f87171; text-shadow: 0 0 8px rgba(248,113,113,0.6), 0 0 18px rgba(248,113,113,0.4); transition: all 0.1s linear; display:inline-block; will-change: transform, text-shadow, filter; animation: tickerPulse 2.2s ease-in-out infinite; margin-top:2px; }
     @media (max-width:900px) { .two-up, .three-up, .chart-shell { grid-template-columns:1fr; } }
   </style>
 </head>
@@ -60,6 +66,11 @@
           <div class="eyebrow">Average Employer Coverage</div>
           <div class="kpi-value" id="kpi-coverage-value">49.1</div>
           <div class="kpi-desc">percent with employer coverage</div>
+        </div>
+        <div class="kpi-card card">
+          <div class="eyebrow">Estimated Suicide Deaths This Year</div>
+          <div class="kpi-value" id="suicide-ticker">0</div>
+          <div class="kpi-desc">Modeled from latest annual CDC mortality data</div>
         </div>
       </div>
     </section>
@@ -160,7 +171,8 @@
       const updateKPIs = (selectedIndices = null) => {
         const scatterTrace = scatterDiv.data[0] || {};
         const useSelection = Array.isArray(selectedIndices) && selectedIndices.length > 0;
-        const indices = useSelection ? selectedIndices : scatterTrace.x.map((_, index) => index);
+        const xValues = Array.isArray(scatterTrace.x) ? scatterTrace.x : Array.from(scatterTrace.x || []);
+        const indices = useSelection ? selectedIndices : xValues.map((_, index) => index);
         const suicideValues = indices
           .map((index) => Number(scatterTrace.customdata?.[index]?.[4]))
           .filter((value) => Number.isFinite(value));
@@ -265,9 +277,9 @@
           Plotly.restyle(div, { selectedpoints: [selectedIndices.length ? selectedIndices : null] }, [0]);
         });
       };
+
       const clearStateVisuals = () => {
         Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
-        Plotly.relayout(lineDiv, { shapes: [], annotations: [] });
         mapDivs.forEach((div) => Plotly.relayout(div, { annotations: [] }));
         highlightMaps([]);
         applyMapZoom(null);
@@ -291,12 +303,7 @@
 
         applyMapZoom(stateCode);
 
-                Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
-        Plotly.relayout(lineDiv, {
-          annotations: [
-            { xref: 'paper', yref: 'paper', x: 0.99, y: 0.98, xanchor: 'right', yanchor: 'top', showarrow: false, align: 'right', text: `<b>${currentStateNameLocal}</b><br>Suicide rate: ${suicideRate.toFixed(1)} per 100k`, bgcolor: 'rgba(17,24,39,0.95)', font: { color: '#fbbf24', size: 12, family: 'sans-serif' }, bordercolor: '#fbbf24', borderwidth: 1, borderpad: 6 }
-          ]
-        });
+        Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
 
         mapDivs.forEach((div, idx) => {
           const rawMetricValue = mapValueLookups[idx][stateCode];
@@ -396,6 +403,27 @@
       renderSummary();
       updateKPIs(null);
     })();
+    </script>
+    <script>
+      (function() {
+        // Modeled year-to-date estimate based on annual CDC figure
+        const annualDeaths = 48824;
+        const startOfYear = new Date(new Date().getFullYear(), 0, 1).getTime();
+        const startOfNextYear = new Date(new Date().getFullYear() + 1, 0, 1).getTime();
+        const totalMsThisYear = startOfNextYear - startOfYear;
+
+        function animateTicker() {
+          const now = Date.now();
+          const elapsedMs = Math.max(0, Math.min(now - startOfYear, totalMsThisYear));
+          const estimatedDeaths = Math.floor(annualDeaths * (elapsedMs / totalMsThisYear));
+          const el = document.getElementById('suicide-ticker');
+          if (el) el.textContent = estimatedDeaths.toLocaleString();
+        }
+
+        // Update every 50ms for a smooth, lively counter
+        setInterval(animateTicker, 50);
+        animateTicker();
+      })();
     </script>
   </main>
 </body>
