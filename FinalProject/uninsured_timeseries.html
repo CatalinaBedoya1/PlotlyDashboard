@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>US Uninsured Percentage Time Series</title>
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>body{font-family:Arial,Helvetica,sans-serif;margin:20px}#plot{width:100%;max-width:900px;height:500px}</style>
+</head>
+<body>
+  <h2>United States — Uninsured Percentage Over Time</h2>
+  <div id="plot"></div>
+  <script>
+    var years = [2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024];
+    var vals = [15.1587, 15.2062, 15.5955, 15.1879, 14.805, 14.584, 11.715, 9.429, 8.60096, 8.7545, 8.8744, 9.1932, 8.6397, 8.035, 7.92, 8.202];
+    var trace = { x: years, y: vals, type: 'scatter', mode: 'lines+markers', name: 'Uninsured %', line: {shape: 'linear'}, marker: {size:8} };
+    var layout = { title: 'United States — Uninsured Percentage Over Time', xaxis: {title: 'Year'}, yaxis: {title: 'Uninsured (%)', rangemode: 'tozero'} };
+    Plotly.newPlot('plot', [trace], layout, {responsive: true});
+  </script>
+</body>
+</html>
