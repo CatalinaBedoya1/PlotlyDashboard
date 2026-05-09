@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 
 # DATA SOURCES:
 # - Scatterplot & Maps: data-table.csv (suicide rates), fbi_state_crime-2010-2024.csv (homicide rates), raw_data-2.csv (healthcare coverage)
-# - Line Chart: suicide-rate-vs-income-inequality.csv
+# - Line Chart: data-table (1).csv (national suicide trend) and data-table.csv (state suicide trend)
 # - Bar Chart (Domestic Violence): ENDGBV__The_Intersection_of_Domestic_Violence,_Race_Ethnicity_and_Sex_20260430.xlsx (optional, Excel file)
 
 
@@ -128,69 +128,146 @@ def build_figure(df: pd.DataFrame) -> go.Figure:
   return fig
 
 
-def build_line_figure() -> go.Figure:
-    data = pd.read_csv(data_file("suicide-rate-vs-income-inequality.csv"))
-    us = data[data["Entity"] == "United States"].copy()
-    us["Year"] = pd.to_numeric(us["Year"])
-    us["Suicide rate"] = pd.to_numeric(us["Suicide rate"], errors="coerce")
-    us["Gini coefficient"] = pd.to_numeric(us["Gini coefficient"], errors="coerce")
-    window = us[(us["Year"] >= 1980) & (us["Year"] <= 2022)].sort_values("Year")
+def _float_or_none(value) -> float | None:
+  if pd.isna(value):
+    return None
+  return float(value)
 
-    fig = go.Figure()
-    fig.add_trace(
-      go.Scatter(
-        x=window["Year"],
-        y=window["Suicide rate"],
-        mode="lines+markers",
-        name="Suicide Rate",
-        line=dict(color="crimson", width=3),
-        marker=dict(size=7),
-      )
-    )
-    fig.add_trace(
-      go.Scatter(
-        x=window["Year"],
-        y=window["Gini coefficient"],
-        mode="lines+markers",
-        name="Gini Coefficient",
-        line=dict(color="darkorange", width=3),
-        marker=dict(size=7),
-        yaxis="y2",
-      )
-    )
-    fig.update_layout(
-      title="US Suicide Rate vs Income Inequality (2000-2022)",
-      xaxis_title="Year",
-      xaxis=dict(range=[2000, 2022]),
-      yaxis=dict(title=dict(text="Suicide Rate (per 100,000)", font=dict(color="crimson")), tickfont=dict(color="crimson")),
-      yaxis2=dict(
-        title=dict(text="Gini Coefficient (Income Inequality)", font=dict(color="darkorange")),
-        tickfont=dict(color="darkorange"),
-        overlaying="y",
-        side="right",
-      ),
-      template="plotly_white",
-      hovermode="x unified",
-      legend=dict(orientation="h", yanchor="bottom", y=0.98, xanchor="left", x=0),
-      height=380,
-      margin=dict(l=8, r=8, t=58, b=12),
-      paper_bgcolor="rgba(0,0,0,0)",
-      plot_bgcolor="#0f172a",
-      font=dict(family="Georgia, serif", color="#f3f4f6"),
-      title_font=dict(color="#f3f4f6", family="Georgia, serif", size=16),
-      hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
-    )
-    fig.update_xaxes(
-      gridcolor='rgba(255,255,255,0.08)',
-      zerolinecolor='rgba(255,255,255,0.15)'
-    )
 
-    fig.update_yaxes(
-      gridcolor='rgba(255,255,255,0.08)',
-      zerolinecolor='rgba(255,255,255,0.15)'
-    )
+def build_line_trend_data() -> dict[str, object]:
+  national_df = pd.read_csv(data_file("data-table (1).csv"))
+  national_df["Year"] = pd.to_numeric(national_df["Year"], errors="coerce")
+  national_df["Rate per 100,000"] = pd.to_numeric(national_df["Rate per 100,000"], errors="coerce")
+  national_window = national_df[national_df["Year"].between(2014, 2023)].sort_values("Year").copy()
 
-    return fig
+  gini_df = pd.read_csv(data_file("suicide-rate-vs-income-inequality.csv"))
+  gini_us = gini_df[gini_df["Entity"] == "United States"].copy()
+  gini_us["Year"] = pd.to_numeric(gini_us["Year"], errors="coerce")
+  gini_us["Gini coefficient"] = pd.to_numeric(gini_us["Gini coefficient"], errors="coerce")
+  gini_window = gini_us[gini_us["Year"].between(2014, 2023)].sort_values("Year").copy()
+
+  state_df = pd.read_csv(data_file("data-table.csv"))
+  state_df["Year"] = pd.to_numeric(state_df["Year"], errors="coerce")
+  state_df["Age-Adjusted Death Rate"] = pd.to_numeric(state_df["Age-Adjusted Death Rate"], errors="coerce")
+  state_df["Location"] = state_df["Location"].astype(str).str.strip().str.upper()
+  state_df = state_df[state_df["Location"] != "District of Columbia"].copy()
+  state_df["state_abbrev"] = state_df["Location"].map(STATE_NAME_TO_ABBREV)
+  state_df = state_df[state_df["state_abbrev"].notna()].copy()
+  state_df = state_df[state_df["Year"].between(2014, 2023)].copy()
+
+  years = [int(year) for year in national_window["Year"].tolist()]
+  state_pivot = (
+    state_df.pivot_table(index="Year", columns="state_abbrev", values="Age-Adjusted Death Rate", aggfunc="mean")
+    .reindex(years)
+  )
+
+  state_trends = {
+    code: [_float_or_none(value) for value in state_pivot[code].tolist()] if code in state_pivot.columns else [None] * len(years)
+    for code in STATE_ABBREV_TO_NAME
+  }
+
+  return {
+    "years": years,
+    "national": [_float_or_none(value) for value in national_window["Rate per 100,000"].tolist()],
+    "gini": [_float_or_none(value) for value in gini_window["Gini coefficient"].tolist()],
+    "states": state_trends,
+    "yaxis_range": [
+      float(pd.concat([national_window["Rate per 100,000"], state_pivot.stack()]).min()) - 1,
+      float(pd.concat([national_window["Rate per 100,000"], state_pivot.stack()]).max()) + 1,
+    ],
+    "yaxis2_range": [
+      float(gini_window["Gini coefficient"].min()) - 0.01,
+      float(gini_window["Gini coefficient"].max()) + 0.01,
+    ],
+  }
+
+
+def build_line_figure(trend_data: dict[str, object]) -> go.Figure:
+  years = list(trend_data.get("years", []))
+  national = list(trend_data.get("national", []))
+  gini = list(trend_data.get("gini", []))
+  yaxis_range = trend_data.get("yaxis_range", None)
+  yaxis2_range = trend_data.get("yaxis2_range", None)
+
+  fig = go.Figure()
+  fig.add_trace(
+    go.Scatter(
+      x=years,
+      y=national,
+      mode="lines+markers",
+      name="National Suicide Rate",
+      line=dict(color="crimson", width=3),
+      marker=dict(size=7),
+      opacity=0.35,
+      hovertemplate="Year %{x}<br>National rate: %{y:.1f}<extra></extra>",
+    )
+  )
+  fig.add_trace(
+    go.Scatter(
+      x=years,
+      y=gini,
+      mode="lines+markers",
+      name="Gini Coefficient",
+      line=dict(color="darkorange", width=3),
+      marker=dict(size=7),
+      yaxis="y2",
+      hovertemplate="Year %{x}<br>Gini coefficient: %{y:.3f}<extra></extra>",
+    )
+  )
+  fig.add_trace(
+    go.Scatter(
+      x=years,
+      y=[None] * len(years),
+      mode="lines+markers",
+      name="Selected States Average",
+      line=dict(color="#60a5fa", width=4, dash="dot"),
+      marker=dict(size=7),
+      visible=False,
+      opacity=0,
+      hovertemplate="Year %{x}<br>Selected states average: %{y:.1f}<extra></extra>",
+    )
+  )
+  fig.update_layout(
+    title="National Suicide Rate, Gini Coefficient, and Selected-State Average (2014-2023)",
+    xaxis_title="Year",
+    yaxis=dict(
+      title=dict(text="Suicide Rate (per 100,000)", font=dict(color="crimson")),
+      tickfont=dict(color="crimson"),
+      range=yaxis_range,
+      fixedrange=True,
+      autorange=False,
+    ),
+    yaxis2=dict(
+      title=dict(text="Gini Coefficient (Income Inequality)", font=dict(color="darkorange")),
+      tickfont=dict(color="darkorange"),
+      overlaying="y",
+      side="right",
+      range=yaxis2_range,
+      fixedrange=True,
+      autorange=False,
+    ),
+    template="plotly_white",
+    hovermode="x unified",
+    legend=dict(orientation="h", yanchor="bottom", y=0.98, xanchor="left", x=0),
+    height=380,
+    margin=dict(l=8, r=8, t=58, b=12),
+    paper_bgcolor="rgba(0,0,0,0)",
+    plot_bgcolor="#0f172a",
+    font=dict(family="Georgia, serif", color="#f3f4f6"),
+    title_font=dict(color="#f3f4f6", family="Georgia, serif", size=16),
+    hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+  )
+  fig.update_xaxes(
+    gridcolor='rgba(255,255,255,0.08)',
+    zerolinecolor='rgba(255,255,255,0.15)'
+  )
+
+  fig.update_yaxes(
+    gridcolor='rgba(255,255,255,0.08)',
+    zerolinecolor='rgba(255,255,255,0.15)'
+  )
+
+  return fig
 
 
 def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
@@ -330,6 +407,7 @@ def compute_kpi_averages(df: pd.DataFrame) -> dict[str, float]:
 def build_html_dashboard(
     scatter_html: str,
     line_html: str,
+  line_trend_data: dict[str, object],
     map1_html: str,
     map2_html: str,
     map3_html: str,
@@ -457,6 +535,9 @@ def build_html_dashboard(
       const mapDivs = [map1Div, map2Div, map3Div];
       const mapMetrics = ['Suicide rate', 'Murder rate', 'Employer coverage'];
       const stateIndexByCode = new Map((scatterDiv.data[0].customdata || []).map((row, index) => [row[1], index]));
+      const lineTrendData = __LINE_TREND_DATA__;
+      const lineYears = Array.isArray(lineTrendData.years) ? lineTrendData.years : [];
+      const stateTrendLookup = lineTrendData.states || {};
       
       // Build lookup table for state suicide rates from scatter plot
       const suicideRateLookup = {};
@@ -510,6 +591,33 @@ def build_html_dashboard(
           });
           return found ? total : null;
         } catch (e) { return null; }
+      };
+
+      const updateLineComparison = (selectedCodes = []) => {
+        if (!lineDiv || !lineDiv.data || lineDiv.data.length < 3) return;
+        const uniqueCodes = [...new Set((selectedCodes || []).filter(Boolean))];
+        if (!uniqueCodes.length) {
+          Plotly.restyle(lineDiv, {
+            y: [Array(lineYears.length).fill(null)],
+            visible: [false],
+            opacity: [0],
+          }, [2]);
+          return;
+        }
+
+        const selectedTrend = lineYears.map((_, index) => {
+          const values = uniqueCodes
+            .map((code) => Number(stateTrendLookup?.[code]?.[index]))
+            .filter((value) => Number.isFinite(value));
+          if (!values.length) return null;
+          return values.reduce((sum, value) => sum + value, 0) / values.length;
+        });
+
+        Plotly.restyle(lineDiv, {
+          y: [selectedTrend],
+          visible: [true],
+          opacity: [1],
+        }, [2]);
       };
 
       const updateKPIs = (selectedIndices = null) => {
@@ -627,6 +735,7 @@ def build_html_dashboard(
         mapDivs.forEach((div) => Plotly.relayout(div, { annotations: [] }));
         highlightMaps([]);
         applyMapZoom(null);
+        updateLineComparison([]);
       };
       const flushStateUpdate = () => {
         if (!pendingStateUpdate) return;
@@ -659,6 +768,7 @@ def build_html_dashboard(
 
         renderSummary();
         updateKPIs(selectedStateIndices.length ? selectedStateIndices : null);
+        updateLineComparison(selectedStateCodes);
       };
       const scheduleStateUpdate = (stateCode, stateName, source = 'hover') => {
         if (locked && source === 'hover') return;
@@ -701,6 +811,34 @@ def build_html_dashboard(
         const customData = point.customdata || [];
         scheduleStateUpdate(customData[1], customData[0], 'hover');
       });
+      scatterDiv.on('plotly_selected', (eventData) => {
+        const points = eventData && eventData.points ? eventData.points : [];
+        if (!points.length) {
+          currentStateCode = null;
+          currentStateName = null;
+          selectedStateIndices = [];
+          selectedStateCodes = [];
+          selectedStateNames = [];
+          clearStateVisuals();
+          renderSummary();
+          updateKPIs(null);
+          return;
+        }
+
+        selectedStateIndices = points
+          .map((point) => (Number.isInteger(point.pointIndex) ? point.pointIndex : point.pointNumber))
+          .filter((index) => Number.isInteger(index));
+        selectedStateCodes = points.map((point) => point.customdata?.[1]).filter(Boolean);
+        selectedStateNames = points.map((point) => point.customdata?.[0]).filter(Boolean);
+        currentStateCode = selectedStateCodes[0] || null;
+        currentStateName = selectedStateNames[0] || null;
+
+        Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
+        highlightMaps(selectedStateCodes);
+        updateKPIs(selectedStateIndices);
+        updateLineComparison(selectedStateCodes);
+        renderSummary();
+      });
             scatterDiv.on('plotly_click', (eventData) => {
         const point = eventData.points[0];
         const customData = point.customdata || [];
@@ -715,6 +853,7 @@ def build_html_dashboard(
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
         highlightMaps(selectedStateCodes);
         updateKPIs(selectedStateIndices);
+        updateLineComparison(selectedStateCodes);
 
         scheduleStateUpdate(customData[1], customData[0], 'click');
       });
@@ -725,13 +864,7 @@ def build_html_dashboard(
       });
 
       lineDiv.on('plotly_unhover', () => {
-        if (!locked) {
-          currentStateCode = null;
-          currentStateName = null;
-          clearStateVisuals();
-          renderSummary();
-          updateKPIs(null);
-        }
+        if (!locked) renderSummary();
       });
 
       if (barDiv) {
@@ -777,6 +910,7 @@ def build_html_dashboard(
         template
         .replace("__SCATTER_HTML__", scatter_html)
         .replace("__LINE_HTML__", line_html)
+      .replace("__LINE_TREND_DATA__", json.dumps(line_trend_data))
         .replace("__MAP1_HTML__", map1_html)
         .replace("__MAP2_HTML__", map2_html)
         .replace("__MAP3_HTML__", map3_html)
@@ -801,7 +935,8 @@ def main() -> None:
     df = build_data()
     kpi_averages = compute_kpi_averages(df)
     scatter_fig = build_figure(df)
-    line_fig = build_line_figure()
+    line_trend_data = build_line_trend_data()
+    line_fig = build_line_figure(line_trend_data)
     map1_fig, map2_fig, map3_fig = build_map_figures()
     dv_fig = build_domestic_violence_figure()
 
@@ -812,7 +947,7 @@ def main() -> None:
     map3_html = map3_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP3_DIV_ID)
     dv_html = dv_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=BAR_DIV_ID) if dv_fig else None
 
-    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, map1_html, map2_html, map3_html, dv_html, kpi_averages), encoding="utf-8")
+    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, line_trend_data, map1_html, map2_html, map3_html, dv_html, kpi_averages), encoding="utf-8")
     print(f"Wrote {OUTPUT_HTML}")
 
 
