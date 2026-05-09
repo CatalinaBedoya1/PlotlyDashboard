@@ -20,7 +20,7 @@
     .chart-shell { display:grid; grid-template-columns:180px minmax(0,1fr); gap:8px; align-items:start; }
     .card { background:#0f172a; border:1px solid var(--border); border-radius:14px; padding:10px; }
     /* KPI cards in hero */
-    .kpi-row { margin-top:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    .kpi-row { margin-top:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; position:sticky; top:8px; z-index:40; background:rgba(17,24,39,0.92); padding:10px; border:1px solid var(--border); border-radius:14px; backdrop-filter: blur(4px); }
     .kpi-card { background: linear-gradient(180deg, rgba(17,24,39,0.98), rgba(15,23,42,0.98)); padding:14px; border-radius:12px; text-align:left; flex:1 1 220px; min-width:220px; }
     .kpi-card .kpi-value { font-size:1.6rem; font-weight:700; color:#f8fafc; margin:4px 0 2px; }
     .kpi-card .kpi-desc { color:#cbd5e1; font-size:0.9rem; margin-top:2px; }
@@ -51,6 +51,16 @@
     /* Reset selection button */
     #reset-selection-btn { background:transparent; border:1px solid rgba(255,255,255,0.06); color:var(--ink); padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:700; min-width:140px; }
     #reset-selection-btn:hover { background:rgba(255,255,255,0.02); }
+    #state-filter-btn { background:transparent; border:1px solid rgba(255,255,255,0.06); color:var(--ink); padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:700; min-width:120px; }
+    #state-filter-btn:hover { background:rgba(255,255,255,0.02); }
+    .state-filter-panel { margin-top:8px; display:none; background:#0f172a; border:1px solid var(--border); border-radius:12px; padding:10px; }
+    .state-filter-panel.active { display:block; }
+    .state-filter-header { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+    .state-filter-search { width:100%; background:#0b1220; border:1px solid var(--border); color:var(--ink); border-radius:8px; padding:8px 10px; margin-bottom:8px; }
+    .state-filter-list { max-height:180px; overflow:auto; border:1px solid var(--border); border-radius:8px; padding:8px; display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; }
+    .state-filter-item { display:flex; align-items:center; gap:6px; font-size:0.88rem; color:#cbd5e1; }
+    .state-filter-actions { margin-top:8px; display:flex; justify-content:flex-end; gap:8px; }
+    .state-filter-actions button { background:transparent; border:1px solid rgba(255,255,255,0.12); color:var(--ink); padding:6px 10px; border-radius:8px; cursor:pointer; }
     #insights-card .insights-title { font-size:0.95rem; font-weight:700; color:#f3f4f6; text-transform:uppercase; letter-spacing:0.05em; }
     #insights-card .insights-close { cursor:pointer; font-size:1.2rem; color:#9ca3af; transition:color 0.2s ease; margin-left:auto; padding:0; background:none; border:none; }
     #insights-card .insights-close:hover { color:#f3f4f6; }
@@ -59,6 +69,8 @@
     #insights-card .insights-list li:before { content:'→'; position:absolute; left:0; color:#60a5fa; font-weight:bold; }
     #insights-card .insights-list li.positive:before { color:#34d399; content:'✓'; }
     #insights-card .insights-list li.negative:before { color:#f87171; content:'!'; }
+    #insights-card .insights-list li.neutral:before { color:#a78bfa; content:'ℹ'; }
+    #insights-card .insights-list li[data-type="true"] { font-weight: 600; padding:10px; background:rgba(59,130,246,0.15); border-left:3px solid #60a5fa; border-radius:6px; margin:0 -10px 8px -10px; padding-left:21px; }
     @media (max-width:900px) { .two-up, .three-up, .chart-shell { grid-template-columns:1fr; } }
   </style>
 </head>
@@ -97,8 +109,24 @@
         </div>
         <ul class="insights-list" id="insights-list"></ul>
       </div>
-      <div style="margin-top:10px; display:flex; justify-content:flex-end;">
-        <button id="reset-selection-btn">Reset Selection</button>
+      <div style="margin-top:10px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <div id="selected-state-display" style="font-size:0.95rem; color:#cbd5e1; font-weight:600;"></div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button id="state-filter-btn" type="button">Filter States</button>
+          <button id="reset-selection-btn" type="button">Reset Selection</button>
+        </div>
+      </div>
+      <div id="state-filter-panel" class="state-filter-panel">
+        <div class="state-filter-header">
+          <strong>Filter by State</strong>
+          <span id="state-filter-count" style="color:#9ca3af; font-size:0.85rem;">0 selected</span>
+        </div>
+        <input id="state-filter-search" class="state-filter-search" type="text" placeholder="Search state" />
+        <div id="state-filter-list" class="state-filter-list"></div>
+        <div class="state-filter-actions">
+          <button id="state-filter-clear" type="button">Clear</button>
+          <button id="state-filter-apply" type="button">Apply Filter</button>
+        </div>
       </div>
     </section>
 
@@ -135,10 +163,12 @@
       const barDiv = document.getElementById("domestic-violence-bar");
       const summaryDiv = document.getElementById("dashboard-selection-summary");
 
-      if (!scatterDiv || !lineDiv || !map1Div || !map2Div || !map3Div) return;
+      if (!scatterDiv || !lineDiv) return;
 
-      const mapDivs = [map1Div, map2Div, map3Div];
+      const mapDivs = [map1Div, map2Div, map3Div].filter(Boolean);
       const mapMetrics = ['Suicide rate', 'Murder rate', 'Employer coverage'];
+      const mapsSection = document.querySelector('main > section.section .three-up')?.closest('section.section');
+      if (mapsSection) mapsSection.remove();
       const stateIndexByCode = new Map((scatterDiv.data[0].customdata || []).map((row, index) => [row[1], index]));
       const lineTrendData = {"years": [2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023], "national": [13.0, 13.3, 13.5, 14.0, 14.2, 13.9, 13.5, 14.1, 14.21, 14.1], "gini": [0.4173863530158996, 0.414574384689331, 0.4133145213127136, 0.4138738512992859, 0.4178423285484314, 0.419029951095581, 0.4000265896320343, 0.3971271812915802, 0.4170035421848297, 0.4182046055793762], "states": {"AL": [14.491, 14.918, 15.656, 16.628, 16.521, 16.256, 15.961, 15.844, 16.251, 16.801], "AK": [22.056, 26.865, 25.789, 27.014, 24.561, 28.515, 27.462, 30.826, 27.629, 28.154], "AZ": [18.014, 18.211, 17.658, 18.158, 19.221, 18.673, 17.648, 19.452, 20.568, 19.219], "AR": [17.27, 19.101, 18.195, 20.8, 18.322, 17.969, 19.048, 20.613, 18.007, 20.232], "CA": [10.531, 10.271, 10.537, 10.456, 10.86, 10.682, 10.004, 10.141, 10.43, 10.158], "CO": [19.861, 19.491, 20.483, 20.339, 21.879, 22.063, 21.534, 22.79, 21.105, 20.885], "CT": [9.784, 9.854, 10.111, 10.512, 10.578, 11.358, 9.333, 9.976, 10.554, 9.101], "DE": [13.162, 12.589, 11.477, 11.629, 11.36, 11.274, 12.28, 13.642, 11.354, 12.812], "FL": [13.88, 14.416, 13.964, 13.965, 15.15, 14.525, 13.153, 14.021, 14.081, 14.377], "GA": [12.641, 12.697, 13.329, 13.594, 14.569, 14.642, 13.702, 15.25, 14.629, 14.772], "HI": [13.786, 13.536, 12.064, 15.178, 11.915, 15.54, 12.909, 13.652, 16.649, 15.276], "ID": [20.035, 22.127, 21.391, 23.168, 23.883, 20.385, 23.207, 20.495, 22.174, 23.284], "IL": [10.455, 10.295, 10.749, 11.212, 11.332, 10.866, 10.543, 11.113, 11.713, 11.878], "IN": [14.277, 14.4, 15.376, 16.33, 15.956, 14.183, 15.042, 16.438, 16.415, 17.0], "IA": [12.907, 13.893, 14.572, 15.04, 15.479, 16.684, 17.976, 17.454, 18.483, 15.54], "KS": [15.737, 16.283, 17.929, 19.131, 19.27, 18.165, 18.378, 19.373, 20.522, 19.555], "KY": [15.958, 17.081, 16.785, 16.92, 17.468, 16.517, 17.684, 17.891, 18.025, 17.466], "LA": [14.313, 15.227, 14.186, 15.225, 15.139, 15.031, 13.74, 14.849, 15.554, 15.557], "ME": [15.653, 16.009, 15.892, 18.874, 18.458, 19.442, 16.368, 19.479, 17.683, 18.47], "MD": [9.799, 8.784, 9.352, 9.847, 10.219, 10.314, 9.232, 9.708, 9.464, 9.262], "MA": [8.233, 8.901, 8.758, 9.456, 9.927, 8.692, 8.401, 7.973, 8.284, 8.583], "MI": [13.277, 13.816, 13.287, 14.104, 15.045, 14.281, 13.989, 14.262, 14.672, 14.927], "MN": [12.245, 13.194, 13.192, 13.846, 13.128, 14.408, 13.118, 13.929, 14.799, 13.832], "MS": [12.5, 14.029, 12.677, 15.018, 13.754, 14.403, 13.935, 16.172, 13.953, 15.528], "MO": [16.327, 17.075, 18.36, 18.487, 19.509, 18.226, 18.225, 18.715, 19.109, 18.001], "MT": [23.913, 25.328, 25.899, 28.943, 24.86, 26.171, 26.069, 31.973, 28.701, 26.646], "NE": [13.396, 11.743, 13.066, 14.679, 13.362, 16.109, 14.891, 14.969, 15.635, 14.47], "NV": [19.556, 18.443, 21.393, 20.285, 20.803, 19.763, 18.226, 21.478, 20.995, 20.308], "NH": [17.822, 16.522, 17.247, 18.898, 19.399, 17.515, 16.393, 15.074, 16.617, 14.562], "NJ": [8.341, 8.306, 7.201, 8.339, 8.289, 8.025, 7.101, 7.066, 7.65, 7.188], "NM": [21.015, 23.745, 22.489, 23.3, 24.953, 24.023, 24.181, 25.016, 24.689, 22.763], "NY": [8.115, 7.847, 8.088, 8.12, 8.281, 8.296, 8.031, 7.941, 8.505, 8.297], "NC": [13.052, 13.421, 13.021, 14.284, 13.741, 12.531, 13.218, 13.232, 14.419, 14.251], "ND": [17.774, 17.457, 18.993, 20.083, 19.181, 18.135, 18.235, 20.818, 22.515, 17.753], "OH": [12.554, 13.899, 14.155, 14.807, 15.263, 15.14, 13.757, 14.65, 14.983, 14.731], "OK": [19.085, 20.31, 20.996, 19.129, 19.978, 20.451, 21.89, 22.149, 21.421, 21.785], "OR": [18.62, 17.784, 17.845, 18.998, 19.01, 20.368, 18.287, 19.537, 19.304, 19.41], "PA": [13.297, 13.985, 14.677, 15.023, 14.87, 14.063, 12.577, 13.944, 14.208, 14.315], "RI": [10.06, 11.22, 11.192, 11.784, 9.536, 10.657, 8.544, 10.312, 10.565, 9.412], "SC": [15.157, 14.835, 15.703, 16.297, 15.446, 16.181, 16.275, 15.166, 15.357, 14.685], "SD": [17.061, 20.443, 20.213, 22.517, 19.294, 20.926, 21.019, 23.241, 21.583, 20.662], "TN": [14.791, 15.652, 16.252, 16.783, 16.577, 17.23, 17.206, 17.019, 16.689, 17.339], "TX": [12.192, 12.473, 12.584, 13.353, 13.673, 13.407, 13.344, 14.183, 14.419, 14.245], "UT": [20.536, 22.359, 21.811, 22.691, 22.229, 21.198, 20.776, 20.105, 22.07, 21.51], "VT": [18.738, 14.801, 17.28, 18.31, 18.802, 15.994, 18.119, 20.284, 18.008, 17.849], "VA": [12.889, 12.702, 13.228, 13.35, 13.979, 12.821, 13.466, 13.229, 13.342, 13.6], "WA": [15.239, 15.406, 14.896, 16.909, 15.897, 15.88, 15.213, 15.272, 14.886, 15.701], "WV": [18.069, 17.445, 19.302, 21.064, 21.239, 18.486, 19.445, 20.627, 18.333, 18.569], "WI": [13.091, 14.668, 14.671, 15.385, 14.795, 13.975, 14.518, 15.065, 15.141, 14.972], "WY": [20.635, 28.002, 25.244, 26.94, 25.229, 29.331, 30.467, 32.336, 25.579, 26.307]}, "yaxis_range": [6.066, 33.336], "yaxis2_range": [0.3871271812915802, 0.429029951095581]};
       const lineYears = Array.isArray(lineTrendData.years) ? lineTrendData.years : [];
@@ -178,11 +208,103 @@
       });
       const insightsList = document.getElementById('insights-list');
       const resetSelectionBtn = document.getElementById('reset-selection-btn');
+      const stateFilterBtn = document.getElementById('state-filter-btn');
+      const stateFilterPanel = document.getElementById('state-filter-panel');
+      const stateFilterList = document.getElementById('state-filter-list');
+      const stateFilterSearch = document.getElementById('state-filter-search');
+      const stateFilterCount = document.getElementById('state-filter-count');
+      const stateFilterApply = document.getElementById('state-filter-apply');
+      const stateFilterClear = document.getElementById('state-filter-clear');
       if (resetSelectionBtn) {
         resetSelectionBtn.addEventListener('click', () => {
           // clear visuals and reset KPIs to national averages
           clearStateVisuals();
           try { updateKPIs(null); } catch (e) { /* updateKPIs may be defined later */ }
+        });
+      }
+
+      const stateOptions = (scatterDiv.data[0].customdata || [])
+        .map((row) => ({ name: row[0], code: row[1] }))
+        .filter((row) => row.name && row.code);
+
+      const updateFilterCount = () => {
+        if (!stateFilterCount || !stateFilterList) return;
+        const checked = stateFilterList.querySelectorAll('input[type="checkbox"]:checked').length;
+        stateFilterCount.textContent = `${checked} selected`;
+      };
+
+      const renderStateFilterList = (search = '') => {
+        if (!stateFilterList) return;
+        const q = String(search || '').trim().toLowerCase();
+        const options = !q
+          ? stateOptions
+          : stateOptions.filter((row) => row.name.toLowerCase().includes(q) || row.code.toLowerCase().includes(q));
+
+        stateFilterList.innerHTML = options.map((row) => {
+          const isChecked = selectedStateCodes.includes(row.code) ? 'checked' : '';
+          return `<label class="state-filter-item"><input type="checkbox" value="${row.code}" ${isChecked}> ${row.name}</label>`;
+        }).join('');
+        updateFilterCount();
+      };
+
+      if (stateFilterBtn && stateFilterPanel) {
+        stateFilterBtn.addEventListener('click', () => {
+          stateFilterPanel.classList.toggle('active');
+          if (stateFilterPanel.classList.contains('active')) {
+            renderStateFilterList(stateFilterSearch ? stateFilterSearch.value : '');
+          }
+        });
+      }
+
+      if (stateFilterSearch) {
+        stateFilterSearch.addEventListener('input', () => {
+          renderStateFilterList(stateFilterSearch.value);
+        });
+      }
+
+      if (stateFilterList) {
+        stateFilterList.addEventListener('change', updateFilterCount);
+      }
+
+      if (stateFilterClear) {
+        stateFilterClear.addEventListener('click', () => {
+          if (stateFilterSearch) stateFilterSearch.value = '';
+          renderStateFilterList('');
+          clearStateVisuals();
+          renderSummary();
+          updateKPIs(null);
+        });
+      }
+
+      if (stateFilterApply) {
+        stateFilterApply.addEventListener('click', () => {
+          if (!stateFilterList) return;
+          const checkedCodes = Array.from(stateFilterList.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
+          if (!checkedCodes.length) {
+            clearStateVisuals();
+            renderSummary();
+            updateKPIs(null);
+            updateLineComparison([]);
+            return;
+          }
+
+          selectedStateCodes = checkedCodes;
+          selectedStateIndices = checkedCodes
+            .map((code) => stateIndexByCode.get(code))
+            .filter((index) => Number.isInteger(index));
+          selectedStateNames = selectedStateIndices
+            .map((index) => scatterDiv.data[0].customdata?.[index]?.[0])
+            .filter(Boolean);
+          currentStateCode = selectedStateCodes[0] || null;
+          currentStateName = selectedStateNames[0] || null;
+
+          Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices.length ? selectedStateIndices : null] }, [0]);
+          highlightMaps(selectedStateCodes);
+          updateStateDisplay();
+          renderSummary();
+          updateKPIs(selectedStateIndices.length ? selectedStateIndices : null);
+          updateLineComparison(selectedStateCodes);
+          if (stateFilterPanel) stateFilterPanel.classList.remove('active');
         });
       }
 
@@ -266,11 +388,16 @@
         const selectedSuicide = avg(suicideValues, KPI_AVERAGE_SUICIDE);
         const selectedHomicide = avg(homicideValues, KPI_AVERAGE_HOMICIDE);
         const selectedCoverage = avg(coverageValues, KPI_AVERAGE_COVERAGE);
+        const selectedUninsured = 100 - selectedCoverage;
 
         const insights = [];
         const suicideDiff = selectedSuicide - KPI_AVERAGE_SUICIDE;
         const homicideDiff = selectedHomicide - KPI_AVERAGE_HOMICIDE;
         const coverageDiff = selectedCoverage - KPI_AVERAGE_COVERAGE;
+        const uninsuredDiff = selectedUninsured - (100 - KPI_AVERAGE_COVERAGE);
+
+        // Add uninsured percentage data
+        insights.push({ text: `Uninsured Population: <strong>${selectedUninsured.toFixed(1)}%</strong> without employer healthcare coverage`, type: 'neutral', isData: true });
 
         if (Math.abs(suicideDiff) > 0.5) {
           if (suicideDiff > 0) {
@@ -288,25 +415,21 @@
           }
         }
 
-        if (Math.abs(coverageDiff) > 2) {
-          if (coverageDiff < 0) {
-            insights.push({ text: `Below-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% lower employer coverage`, type: 'negative' });
+        if (Math.abs(uninsuredDiff) > 2) {
+          if (uninsuredDiff > 0) {
+            insights.push({ text: `${Math.abs(uninsuredDiff).toFixed(1)}% higher uninsured rate than national average`, type: 'negative' });
           } else {
-            insights.push({ text: `Above-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% higher employer coverage`, type: 'positive' });
+            insights.push({ text: `${Math.abs(uninsuredDiff).toFixed(1)}% lower uninsured rate than national average`, type: 'positive' });
           }
         }
 
-        if (insights.length < 2 && selectedIndices.length > 1) {
-          insights.push({ text: `Selection represents ${selectedIndices.length} states with varied health and violence metrics`, type: 'neutral' });
-        }
-
-        if (!insights.length) {
+        if (insights.length < 1) {
           insightsCard.classList.remove('active');
           return;
         }
 
         insightsList.innerHTML = insights.map(insight => 
-          `<li class="${insight.type}">${insight.text}</li>`
+          `<li class="${insight.type}" ${insight.isData ? 'data-type="true"' : ''}>${insight.text}</li>`
         ).join('');
         insightsCard.classList.add('active');
       };
@@ -395,6 +518,19 @@
       let locked = false;
 
       const setSummary = (text) => { if (summaryDiv) summaryDiv.textContent = text; };
+      const updateStateDisplay = () => {
+        const stateDisplay = document.getElementById('selected-state-display');
+        if (!stateDisplay) return;
+        if (selectedStateNames.length === 0) {
+          stateDisplay.textContent = '';
+        } else if (selectedStateNames.length === 1) {
+          stateDisplay.textContent = `Selected: ${selectedStateNames[0]}`;
+        } else {
+          const previewNames = selectedStateNames.slice(0, 4).join(', ');
+          const suffix = selectedStateNames.length > 4 ? ' +' + (selectedStateNames.length - 4) + ' more' : '';
+          stateDisplay.textContent = `Selected: ${previewNames}${suffix}`;
+        }
+      };
       const renderSummary = () => {
         if (selectedStateIndices.length === 1 && selectedStateNames[0]) {
           setSummary(`Selected state: ${selectedStateNames[0]}`);
@@ -437,6 +573,7 @@
         currentStateCode = null;
         currentStateName = null;
         highlightMaps([]);
+          updateStateDisplay();
         applyMapZoom(null);
         // remove overlay line and reset KPIs
         updateLineComparison([]);
@@ -459,6 +596,8 @@
         selectedStateIndices = [scatterIndex];
         selectedStateCodes = [stateCode];
         selectedStateNames = [currentStateNameLocal];
+
+        updateStateDisplay();
 
         applyMapZoom(stateCode);
 
@@ -542,6 +681,7 @@
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
         highlightMaps(selectedStateCodes);
         updateKPIs(selectedStateIndices);
+          updateStateDisplay();
         updateLineComparison(selectedStateCodes);
         renderSummary();
       });
