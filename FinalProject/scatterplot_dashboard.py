@@ -15,10 +15,7 @@ OUTPUT_HTML = Path(__file__).with_name("scatterplot_dashboard.html")
 DATA_DIR = Path(__file__).with_name("data")
 SCATTER_DIV_ID = "violence-exposure-scatter"
 LINE_DIV_ID = "us-suicide-rates-line"
-MAP1_DIV_ID = "suicide-rate-map"
-MAP2_DIV_ID = "murder-rate-map"
-MAP3_DIV_ID = "coverage-map"
-BAR_DIV_ID = "domestic-violence-bar"
+STATE_YEAR_MAP_DIV_ID = "us-state-year-scroll-map"
 SUMMARY_DIV_ID = "dashboard-selection-summary"
 
 STATE_ABBREV_TO_NAME = {
@@ -270,6 +267,57 @@ def build_line_figure(trend_data: dict[str, object]) -> go.Figure:
   return fig
 
 
+def build_state_year_scroll_figure() -> go.Figure:
+  df = pd.read_csv(data_file("data-table-2.csv"))
+  df = df[df["Location"] != "District of Columbia"].copy()
+  df["YEAR"] = pd.to_numeric(df["YEAR"], errors="coerce")
+  df["Death Rate"] = pd.to_numeric(df["Death Rate"], errors="coerce")
+  df["Deaths"] = pd.to_numeric(df.get("Deaths"), errors="coerce")
+  df["location_clean"] = df["Location"].astype(str).str.strip()
+  df["location_upper"] = df["location_clean"].str.upper()
+  df["state_abbrev"] = df["location_upper"].map(STATE_NAME_TO_ABBREV)
+  df.loc[df["state_abbrev"].isna() & df["location_upper"].isin(STATE_ABBREV_TO_NAME), "state_abbrev"] = df["location_upper"]
+  df = df.dropna(subset=["YEAR", "Death Rate", "state_abbrev"]).copy()
+  df = df[df["state_abbrev"].isin(STATE_ABBREV_TO_NAME)].copy()
+
+  if df.empty:
+    empty = go.Figure()
+    empty.update_layout(
+      title="U.S. Suicide Rates by State Over Time",
+      margin=dict(l=8, r=8, t=60, b=8),
+      paper_bgcolor="rgba(0,0,0,0)",
+      plot_bgcolor="#0f172a",
+      font=dict(family="Georgia, serif", color="#f3f4f6"),
+    )
+    return empty
+
+  fig = px.choropleth(
+    df,
+    locations="state_abbrev",
+    locationmode="USA-states",
+    color="Death Rate",
+    scope="usa",
+    animation_frame="YEAR",
+    color_continuous_scale="YlOrRd",
+    range_color=(float(df["Death Rate"].min()), float(df["Death Rate"].max())),
+    hover_name="state_abbrev",
+    hover_data={"YEAR": True, "Deaths": ":,.0f", "Death Rate": ":.1f", "state_abbrev": False},
+    labels={"Death Rate": "Suicide rate per 100k"},
+    title="U.S. Suicide Rates by State Over Time (Year Scroll)",
+  )
+  fig.update_layout(
+    margin=dict(l=8, r=8, t=58, b=8),
+    height=430,
+    paper_bgcolor="rgba(0,0,0,0)",
+    font=dict(family="Georgia, serif", color="#f3f4f6"),
+    title_font=dict(color="#f3f4f6", family="Georgia, serif", size=14),
+    hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+    geo=dict(showlakes=True, lakecolor="#111827", bgcolor="#0f172a"),
+    coloraxis_colorbar=dict(title="Rate"),
+  )
+  return fig
+
+
 def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
     state_abbrev = {
         "ALABAMA": "AL", "ALASKA": "AK", "ARIZONA": "AZ", "ARKANSAS": "AR",
@@ -404,18 +452,38 @@ def compute_kpi_averages(df: pd.DataFrame) -> dict[str, float]:
     }
 
 
+def build_state_geojson() -> dict[str, object]:
+  shapefile_path = data_file("tl_2024_us_state.shp")
+  if not shapefile_path.exists():
+    print(f"Warning: State shapefile not found at {shapefile_path}")
+    return {"type": "FeatureCollection", "features": []}
+
+  try:
+    import shapefile
+
+    reader = shapefile.Reader(str(shapefile_path))
+    geojson = reader.__geo_interface__
+    valid_codes = set(STATE_ABBREV_TO_NAME.keys())
+    filtered_features = []
+    for feature in geojson.get("features", []):
+      props = feature.get("properties", {})
+      code = str(props.get("STUSPS", "")).upper()
+      if code in valid_codes:
+        filtered_features.append(feature)
+
+    return {"type": "FeatureCollection", "features": filtered_features}
+  except Exception as exc:
+    print(f"Warning: Could not build state GeoJSON from shapefile: {exc}")
+    return {"type": "FeatureCollection", "features": []}
+
+
 def build_html_dashboard(
     scatter_html: str,
     line_html: str,
-  line_trend_data: dict[str, object],
-    map1_html: str,
-    map2_html: str,
-    map3_html: str,
-    dv_html: str | None = None,
+  state_year_map_html: str,
+    line_trend_data: dict[str, object],
     kpi_averages: dict[str, float] | None = None,
 ) -> str:
-    # Use empty placeholder if no DV chart available
-    bar_html = dv_html if dv_html else ""
     kpi_averages = kpi_averages or {}
     suicide_avg = kpi_averages.get("suicide_rate", 0.0)
     homicide_avg = kpi_averages.get("homicide_rate", 0.0)
@@ -453,11 +521,10 @@ def build_html_dashboard(
     .chart-wrap .plot { width:100%; }
     .chart-wrap-line .plot { min-height:280px; }
     .chart-wrap-scatter .plot { min-height:320px; }
-    #domestic-violence-bar { min-height:280px; padding-top: 12px; }
+    .chart-wrap-map { margin-top:10px; }
+    .chart-wrap-map .plot { min-height:430px; }
     /* Override Plotly inline heights for tighter layout */
     .chart-wrap .plot > .plotly-graph-div { height: auto !important; min-height: 0 !important; }
-    /* Ensure the domestic violence plot fits the intended compact height */
-    div.plot#domestic-violence-bar > .plotly-graph-div, #domestic-violence-bar.plotly-graph-div { height: 280px !important; }
     .finding-card { background:#111827; border:1px solid var(--border); border-radius:12px; padding:10px 12px; }
     .finding-card p { margin:0; color:#d1d5db; line-height:1.4; }
     /* Suicide ticker styling */
@@ -530,20 +597,11 @@ def build_html_dashboard(
       <div class="two-up">
         <div>
           <div class="chart-wrap chart-wrap-scatter"><div class="plot">__SCATTER_HTML__</div></div>
+          <div class="chart-wrap chart-wrap-map"><div class="plot">__STATE_YEAR_MAP_HTML__</div></div>
         </div>
         <div>
           <div class="chart-wrap chart-wrap-line"><div class="plot">__LINE_HTML__</div></div>
-          <div style="height:8px"></div>
-          <div class="chart-wrap"><div class="plot">__BAR_HTML__</div></div>
         </div>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="three-up">
-        <div class="chart-wrap"><div class="plot">__MAP1_HTML__</div></div>
-        <div class="chart-wrap"><div class="plot">__MAP2_HTML__</div></div>
-        <div class="chart-wrap"><div class="plot">__MAP3_HTML__</div></div>
       </div>
     </section>
 
@@ -551,39 +609,16 @@ def build_html_dashboard(
     (() => {
       const scatterDiv = document.getElementById(__SCATTER_ID__);
       const lineDiv = document.getElementById(__LINE_ID__);
-      const map1Div = document.getElementById(__MAP1_ID__);
-      const map2Div = document.getElementById(__MAP2_ID__);
-      const map3Div = document.getElementById(__MAP3_ID__);
-      const barDiv = document.getElementById(__BAR_ID__);
+      const stateYearMapDiv = document.getElementById(__STATE_YEAR_MAP_ID__);
       const summaryDiv = document.getElementById(__SUMMARY_ID__);
 
-      if (!scatterDiv || !lineDiv || !map1Div || !map2Div || !map3Div) return;
+      if (!scatterDiv || !lineDiv) return;
 
-      const mapDivs = [map1Div, map2Div, map3Div];
-      const mapMetrics = ['Suicide rate', 'Murder rate', 'Employer coverage'];
       const stateIndexByCode = new Map((scatterDiv.data[0].customdata || []).map((row, index) => [row[1], index]));
+      const stateNameByCode = new Map((scatterDiv.data[0].customdata || []).map((row) => [row[1], row[0]]));
       const lineTrendData = __LINE_TREND_DATA__;
       const lineYears = Array.isArray(lineTrendData.years) ? lineTrendData.years : [];
       const stateTrendLookup = lineTrendData.states || {};
-      
-      // Build lookup table for state suicide rates from scatter plot
-      const suicideRateLookup = {};
-      (scatterDiv.data[0].customdata || []).forEach((row, index) => {
-        const stateCode = row[1];
-        const yValue = scatterDiv.data[0].y[index];
-        suicideRateLookup[stateCode] = yValue;
-      });
-      
-      // Build lookup tables for map values
-      const mapValueLookups = mapDivs.map((div) => {
-        const locations = div.data[0].locations || [];
-        const values = div.data[0].z || [];
-        const lookup = {};
-        locations.forEach((loc, idx) => {
-          lookup[loc] = Number(values[idx]);
-        });
-        return lookup;
-      });
 
       // KPI elements (in hero) and helper to update values
       const kpiSuicideValue = document.getElementById('kpi-suicide-value');
@@ -614,27 +649,6 @@ def build_html_dashboard(
         return Number(v).toLocaleString(undefined, { maximumFractionDigits: 1 });
       };
 
-      const computeNationalAverageFromLookup = (lookup) => {
-        const vals = Object.values(lookup).map((n) => Number(n)).filter((n) => Number.isFinite(n));
-        if (!vals.length) return null;
-        return vals.reduce((a,b)=>a+b,0)/vals.length;
-      };
-
-      const computeLatestDvTotal = () => {
-        if (!barDiv || !barDiv.data) return null;
-        try {
-          let total = 0; let found = false;
-          barDiv.data.forEach((trace) => {
-            const ys = trace.y || [];
-            if (Array.isArray(ys) && ys.length) {
-              const last = ys[ys.length-1];
-              if (Number.isFinite(Number(last))) { total += Number(last); found = true; }
-            }
-          });
-          return found ? total : null;
-        } catch (e) { return null; }
-      };
-
       const updateLineComparison = (selectedCodes = []) => {
         if (!lineDiv || !lineDiv.data || lineDiv.data.length < 3) return;
         const uniqueCodes = [...new Set((selectedCodes || []).filter(Boolean))];
@@ -660,6 +674,88 @@ def build_html_dashboard(
           visible: [true],
           opacity: [1],
         }, [2]);
+      };
+
+      let mapHighlightTraceIndex = null;
+      const ensureMapHighlightTrace = () => {
+        if (!stateYearMapDiv || !Array.isArray(stateYearMapDiv.data)) return;
+        if (Number.isInteger(mapHighlightTraceIndex) && stateYearMapDiv.data[mapHighlightTraceIndex]) return;
+
+        mapHighlightTraceIndex = stateYearMapDiv.data.length;
+        Plotly.addTraces(stateYearMapDiv, {
+          type: 'choropleth',
+          locationmode: 'USA-states',
+          locations: [],
+          z: [],
+          zmin: 0,
+          zmax: 1,
+          colorscale: [[0, 'rgba(0,0,0,0)'], [1, 'rgba(0,0,0,0)']],
+          showscale: false,
+          hoverinfo: 'skip',
+          hovertemplate: null,
+          marker: {
+            line: {
+              color: '#a855f7',
+              width: 5,
+            },
+          },
+          name: 'Selected State',
+          showlegend: false,
+        });
+      };
+
+      const updateMapHighlight = (selectedCodes = []) => {
+        if (!stateYearMapDiv) return;
+        ensureMapHighlightTrace();
+        if (!Number.isInteger(mapHighlightTraceIndex)) return;
+
+        const uniqueCodes = [...new Set((selectedCodes || []).filter(Boolean).map((code) => String(code).toUpperCase()))];
+        Plotly.restyle(
+          stateYearMapDiv,
+          {
+            locations: [uniqueCodes],
+            z: [uniqueCodes.map(() => 1)],
+          },
+          [mapHighlightTraceIndex]
+        );
+      };
+
+      const getNearestMapFrameName = (yearValue) => {
+        if (!stateYearMapDiv || !Number.isFinite(yearValue)) return null;
+        const frameCollection = stateYearMapDiv._transitionData?.frames || stateYearMapDiv._transitionData?._frames || [];
+        if (!Array.isArray(frameCollection) || !frameCollection.length) return String(Math.round(yearValue));
+
+        const exactName = String(Math.round(yearValue));
+        if (frameCollection.some((frame) => String(frame?.name) === exactName)) return exactName;
+
+        let nearestName = null;
+        let nearestDistance = Number.POSITIVE_INFINITY;
+        frameCollection.forEach((frame) => {
+          const candidateName = String(frame?.name ?? '');
+          const numericName = Number(candidateName);
+          if (!Number.isFinite(numericName)) return;
+          const distance = Math.abs(numericName - yearValue);
+          if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestName = candidateName;
+          }
+        });
+        return nearestName || exactName;
+      };
+
+      const moveMapToYear = (yearValue, immediate = false) => {
+        if (!stateYearMapDiv || !Number.isFinite(yearValue)) return;
+        const frameName = getNearestMapFrameName(yearValue);
+        if (!frameName) return;
+        Plotly.animate(
+          stateYearMapDiv,
+          [frameName],
+          {
+            mode: 'immediate',
+            frame: { duration: immediate ? 0 : 220, redraw: true },
+            transition: { duration: immediate ? 0 : 220, easing: 'linear' },
+          }
+        );
       };
 
       const generateInsights = (selectedIndices = null) => {
@@ -765,47 +861,6 @@ def build_html_dashboard(
         generateInsights(selectedIndices);
       };
 
-      const stateMapCenters = {
-        AL: { lat: 32.8, lon: -86.7, scale: 4.9 }, AK: { lat: 64.2, lon: -152.0, scale: 2.6 },
-        AZ: { lat: 34.2, lon: -111.9, scale: 5.1 }, AR: { lat: 35.1, lon: -92.4, scale: 5.0 },
-        CA: { lat: 37.2, lon: -119.5, scale: 4.5 }, CO: { lat: 38.9, lon: -105.6, scale: 5.0 },
-        CT: { lat: 41.6, lon: -72.7, scale: 6.3 }, DE: { lat: 39.0, lon: -75.5, scale: 6.5 },
-        FL: { lat: 27.8, lon: -81.7, scale: 4.3 }, GA: { lat: 32.7, lon: -83.4, scale: 4.9 },
-        HI: { lat: 20.9, lon: -157.6, scale: 3.5 }, ID: { lat: 44.2, lon: -114.4, scale: 4.9 },
-        IL: { lat: 40.0, lon: -89.2, scale: 5.1 }, IN: { lat: 39.9, lon: -86.3, scale: 5.3 },
-        IA: { lat: 42.1, lon: -93.5, scale: 5.2 }, KS: { lat: 38.5, lon: -98.2, scale: 4.8 },
-        KY: { lat: 37.5, lon: -85.3, scale: 5.0 }, LA: { lat: 31.2, lon: -92.1, scale: 4.7 },
-        ME: { lat: 45.2, lon: -69.0, scale: 4.8 }, MD: { lat: 39.0, lon: -76.7, scale: 6.0 },
-        MA: { lat: 42.3, lon: -71.8, scale: 6.2 }, MI: { lat: 44.3, lon: -85.4, scale: 4.6 },
-        MN: { lat: 46.0, lon: -94.3, scale: 4.6 }, MS: { lat: 32.7, lon: -89.7, scale: 4.9 },
-        MO: { lat: 38.5, lon: -92.5, scale: 4.9 }, MT: { lat: 47.0, lon: -109.6, scale: 4.2 },
-        NE: { lat: 41.5, lon: -99.9, scale: 4.9 }, NV: { lat: 39.3, lon: -116.7, scale: 4.9 },
-        NH: { lat: 43.9, lon: -71.6, scale: 6.0 }, NJ: { lat: 40.1, lon: -74.5, scale: 6.1 },
-        NM: { lat: 34.4, lon: -106.1, scale: 4.9 }, NY: { lat: 42.9, lon: -75.5, scale: 4.8 },
-        NC: { lat: 35.5, lon: -79.0, scale: 5.0 }, ND: { lat: 47.5, lon: -100.5, scale: 4.7 },
-        OH: { lat: 40.3, lon: -82.8, scale: 5.2 }, OK: { lat: 35.6, lon: -97.5, scale: 4.9 },
-        OR: { lat: 44.0, lon: -120.6, scale: 4.7 }, PA: { lat: 40.8, lon: -77.7, scale: 5.1 },
-        RI: { lat: 41.7, lon: -71.5, scale: 6.5 }, SC: { lat: 33.8, lon: -80.9, scale: 5.2 },
-        SD: { lat: 44.4, lon: -100.0, scale: 4.8 }, TN: { lat: 35.9, lon: -86.4, scale: 5.0 },
-        TX: { lat: 31.0, lon: -99.3, scale: 3.9 }, UT: { lat: 39.3, lon: -111.7, scale: 5.1 },
-        VT: { lat: 44.0, lon: -72.7, scale: 6.1 }, VA: { lat: 37.6, lon: -78.7, scale: 5.2 },
-        WA: { lat: 47.4, lon: -120.7, scale: 4.8 }, WV: { lat: 38.6, lon: -80.6, scale: 5.3 },
-        WI: { lat: 44.6, lon: -89.8, scale: 4.9 }, WY: { lat: 43.0, lon: -107.6, scale: 4.7 },
-      };
-
-      const defaultMapView = { lat: 39.5, lon: -98.35, scale: 2.7 };
-
-      const applyMapZoom = (stateCode) => {
-        const view = stateMapCenters[stateCode] || defaultMapView;
-        mapDivs.forEach((div) => {
-          Plotly.relayout(div, {
-            'geo.center.lat': view.lat,
-            'geo.center.lon': view.lon,
-            'geo.projection.scale': view.scale,
-          });
-        });
-      };
-      
       let currentStateCode = null;
       let currentStateName = null;
       let currentTimeLabel = null;
@@ -833,35 +888,21 @@ def build_html_dashboard(
         else if (currentTimeLabel) setSummary(`Bar chart focus: ${currentTimeLabel}`);
         else setSummary('Hover any chart to sync the selection across the dashboard.');
       };
-      const highlightMaps = (codes = []) => {
-        const codeSet = new Set(codes);
-        mapDivs.forEach((div) => {
-          const locations = div.data[0].locations || [];
-          const selectedIndices = locations
-            .map((loc, index) => (codeSet.has(loc) ? index : null))
-            .filter((index) => index !== null);
-          Plotly.restyle(div, { selectedpoints: [selectedIndices.length ? selectedIndices : null] }, [0]);
-        });
-      };
 
       const clearStateVisuals = () => {
         // clear plotly selections
         if (scatterDiv && scatterDiv.data && scatterDiv.data.length) {
           Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
         }
-        mapDivs.forEach((div) => {
-          try { Plotly.relayout(div, { annotations: [] }); } catch (e) {}
-        });
         // reset internal selection state
         selectedStateIndices = [];
         selectedStateCodes = [];
         selectedStateNames = [];
         currentStateCode = null;
         currentStateName = null;
-        highlightMaps([]);
-        applyMapZoom(null);
         // remove overlay line and reset KPIs
         updateLineComparison([]);
+        updateMapHighlight([]);
         try { updateKPIs(null); } catch (e) {}
         insightsCard.classList.remove('active');
       };
@@ -882,21 +923,11 @@ def build_html_dashboard(
         selectedStateCodes = [stateCode];
         selectedStateNames = [currentStateNameLocal];
 
-        applyMapZoom(stateCode);
-
         Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
-
-        mapDivs.forEach((div, idx) => {
-          const rawMetricValue = mapValueLookups[idx][stateCode];
-          const metricValue = Number.isFinite(rawMetricValue) ? rawMetricValue : null;
-          Plotly.relayout(div, {
-            annotations: [{ xref: 'paper', yref: 'paper', x: 0.02, y: 0.98, xanchor: 'left', yanchor: 'top', showarrow: false, text: metricValue === null ? `${currentStateNameLocal}` : `${currentStateNameLocal}<br>${mapMetrics[idx]}: ${metricValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}`, bgcolor: 'rgba(17,24,39,0.92)', font: { color: '#f3f4f6' }, bordercolor: '#3b82f6', borderwidth: 1 }],
-          });
-        });
-
         renderSummary();
         updateKPIs(selectedStateIndices.length ? selectedStateIndices : null);
         updateLineComparison(selectedStateCodes);
+        updateMapHighlight(selectedStateCodes);
       };
       const scheduleStateUpdate = (stateCode, stateName, source = 'hover') => {
         if (locked && source === 'hover') return;
@@ -962,9 +993,9 @@ def build_html_dashboard(
         currentStateName = selectedStateNames[0] || null;
 
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
-        highlightMaps(selectedStateCodes);
         updateKPIs(selectedStateIndices);
         updateLineComparison(selectedStateCodes);
+        updateMapHighlight(selectedStateCodes);
         renderSummary();
       });
             scatterDiv.on('plotly_click', (eventData) => {
@@ -979,34 +1010,67 @@ def build_html_dashboard(
         selectedStateCodes = customData[1] ? [customData[1]] : [];
         selectedStateNames = customData[0] ? [customData[0]] : [];
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
-        highlightMaps(selectedStateCodes);
         updateKPIs(selectedStateIndices);
         updateLineComparison(selectedStateCodes);
+        updateMapHighlight(selectedStateCodes);
 
         scheduleStateUpdate(customData[1], customData[0], 'click');
       });
 
-      mapDivs.forEach((div) => {
-        div.on('plotly_hover', (eventData) => scheduleStateUpdate(eventData.points[0].location, eventData.points[0].location, 'hover'));
-        div.on('plotly_click', (eventData) => scheduleStateUpdate(eventData.points[0].location, eventData.points[0].location, 'click'));
+      if (stateYearMapDiv) {
+        stateYearMapDiv.on('plotly_hover', (eventData) => {
+          if (selectedStateIndices.length) return;
+          const point = eventData && eventData.points ? eventData.points[0] : null;
+          const stateCode = point && point.location ? String(point.location).toUpperCase() : null;
+          if (!stateCode || !stateIndexByCode.has(stateCode)) return;
+          scheduleStateUpdate(stateCode, stateNameByCode.get(stateCode) || stateCode, 'hover');
+        });
+
+        stateYearMapDiv.on('plotly_click', (eventData) => {
+          const point = eventData && eventData.points ? eventData.points[0] : null;
+          const stateCode = point && point.location ? String(point.location).toUpperCase() : null;
+          if (!stateCode) return;
+          const scatterIndex = stateIndexByCode.get(stateCode);
+          if (!Number.isInteger(scatterIndex)) return;
+
+          selectedStateIndices = [scatterIndex];
+          selectedStateCodes = [stateCode];
+          selectedStateNames = [stateNameByCode.get(stateCode) || stateCode];
+
+          Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
+          updateKPIs(selectedStateIndices);
+          updateLineComparison(selectedStateCodes);
+          updateMapHighlight(selectedStateCodes);
+          scheduleStateUpdate(stateCode, selectedStateNames[0], 'click');
+        });
+      }
+
+      lineDiv.on('plotly_hover', (eventData) => {
+        const point = eventData && eventData.points ? eventData.points[0] : null;
+        const hoveredYear = Number(point?.x);
+        if (!Number.isFinite(hoveredYear)) return;
+        currentTimeLabel = String(Math.round(hoveredYear));
+        moveMapToYear(hoveredYear, false);
+        renderSummary();
+      });
+
+      lineDiv.on('plotly_click', (eventData) => {
+        const point = eventData && eventData.points ? eventData.points[0] : null;
+        const clickedYear = Number(point?.x);
+        if (!Number.isFinite(clickedYear)) return;
+        currentTimeLabel = String(Math.round(clickedYear));
+        moveMapToYear(clickedYear, true);
+        renderSummary();
       });
 
       lineDiv.on('plotly_unhover', () => {
+        currentTimeLabel = null;
         if (!locked) renderSummary();
       });
 
-      if (barDiv) {
-        barDiv.on('plotly_hover', (eventData) => {
-          const point = eventData.points[0];
-          const hoveredDate = new Date(point.x);
-          currentTimeLabel = Number.isNaN(hoveredDate.getTime()) ? String(point.x) : hoveredDate.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
-          renderSummary();
-        });
-        barDiv.on('plotly_unhover', () => { currentTimeLabel = null; renderSummary(); });
-      }
-
       renderSummary();
       updateKPIs(null);
+      updateMapHighlight([]);
       // ensure reset selection button exists and is wired
       const ensureResetBtn = () => {
         let btn = document.getElementById('reset-selection-btn');
@@ -1059,17 +1123,11 @@ def build_html_dashboard(
         template
         .replace("__SCATTER_HTML__", scatter_html)
         .replace("__LINE_HTML__", line_html)
-      .replace("__LINE_TREND_DATA__", json.dumps(line_trend_data))
-        .replace("__MAP1_HTML__", map1_html)
-        .replace("__MAP2_HTML__", map2_html)
-        .replace("__MAP3_HTML__", map3_html)
-        .replace("__BAR_HTML__", bar_html)
+        .replace("__STATE_YEAR_MAP_HTML__", state_year_map_html)
+        .replace("__LINE_TREND_DATA__", json.dumps(line_trend_data))
         .replace("__SCATTER_ID__", json.dumps(SCATTER_DIV_ID))
         .replace("__LINE_ID__", json.dumps(LINE_DIV_ID))
-        .replace("__MAP1_ID__", json.dumps(MAP1_DIV_ID))
-        .replace("__MAP2_ID__", json.dumps(MAP2_DIV_ID))
-        .replace("__MAP3_ID__", json.dumps(MAP3_DIV_ID))
-        .replace("__BAR_ID__", json.dumps(BAR_DIV_ID))
+        .replace("__STATE_YEAR_MAP_ID__", json.dumps(STATE_YEAR_MAP_DIV_ID))
         .replace("__SUMMARY_ID__", json.dumps(SUMMARY_DIV_ID))
         .replace("__KPI_SUICIDE__", f"{suicide_avg:.1f}")
         .replace("__KPI_HOMICIDE__", f"{homicide_avg:.1f}")
@@ -1086,17 +1144,13 @@ def main() -> None:
     scatter_fig = build_figure(df)
     line_trend_data = build_line_trend_data()
     line_fig = build_line_figure(line_trend_data)
-    map1_fig, map2_fig, map3_fig = build_map_figures()
-    dv_fig = build_domestic_violence_figure()
+    state_year_map_fig = build_state_year_scroll_figure()
 
     scatter_html = scatter_fig.to_html(include_plotlyjs="cdn", full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=SCATTER_DIV_ID)
     line_html = line_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=LINE_DIV_ID)
-    map1_html = map1_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP1_DIV_ID)
-    map2_html = map2_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP2_DIV_ID)
-    map3_html = map3_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP3_DIV_ID)
-    dv_html = dv_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=BAR_DIV_ID) if dv_fig else None
+    state_year_map_html = state_year_map_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=STATE_YEAR_MAP_DIV_ID)
 
-    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, line_trend_data, map1_html, map2_html, map3_html, dv_html, kpi_averages), encoding="utf-8")
+    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, state_year_map_html, line_trend_data, kpi_averages), encoding="utf-8")
     print(f"Wrote {OUTPUT_HTML}")
 
 
