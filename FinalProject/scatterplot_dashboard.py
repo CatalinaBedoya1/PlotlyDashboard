@@ -93,7 +93,7 @@ def build_figure(df: pd.DataFrame) -> go.Figure:
     },
     custom_data=["State", "State Code", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"],
     color_continuous_scale="Blues",
-    title="Violence Exposure (Homicide) vs Suicide Rates (Interactive) - U.S. States",
+    title="Violence Exposure and Suicide Burden Across U.S. States",
   )
 
   fig.update_layout(
@@ -228,7 +228,7 @@ def build_line_figure(trend_data: dict[str, object]) -> go.Figure:
     )
   )
   fig.update_layout(
-    title="National Suicide Rate, Gini Coefficient, and Selected-State Average (2014-2023)",
+    title="National Suicide Trends Compared to Income Inequality",
     xaxis_title="Year",
     yaxis=dict(
       title=dict(text="Suicide Rate (per 100,000)", font=dict(color="crimson")),
@@ -331,15 +331,15 @@ def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
 
     fig_suicide = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["Suicide_Rate"], locationmode="USA-states", colorscale="YlOrRd", colorbar=dict(title="Rate", len=0.75), hovertemplate="<b>%{location}</b><br>Suicide Rate: %{z:.1f} per 100k<extra></extra>"))
     fig_suicide.update_geos(**common_geo)
-    fig_suicide.update_layout(title="Map 1: Suicide Rate (2024)", **common_layout)
+    fig_suicide.update_layout(title="Regional Suicide Burden", **common_layout)
 
     fig_murder = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["murder_rate"], locationmode="USA-states", colorscale="Purples", colorbar=dict(title="Rate", len=0.75), hovertemplate="<b>%{location}</b><br>Murder Rate: %{z:.2f} per 100k<extra></extra>"))
     fig_murder.update_geos(**common_geo)
-    fig_murder.update_layout(title="Map 2: Murder Rate (2024)", **common_layout)
+    fig_murder.update_layout(title="Violence Exposure", **common_layout)
 
     fig_coverage = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["Employer_Coverage_Pct"], locationmode="USA-states", colorscale="Blues", colorbar=dict(title="%", len=0.75), hovertemplate="<b>%{location}</b><br>Employer Coverage: %{z:.1f}%<extra></extra>"))
     fig_coverage.update_geos(**common_geo)
-    fig_coverage.update_layout(title="Map 3: Employer Health Coverage (2024)", **common_layout)
+    fig_coverage.update_layout(title="Healthcare Access", **common_layout)
     
     for fig in [fig_suicide, fig_murder, fig_coverage]:
       fig.update_geos(
@@ -466,6 +466,22 @@ def build_html_dashboard(
       50% { transform: scale(1.035); text-shadow: 0 0 12px rgba(248,113,113,0.78), 0 0 26px rgba(248,113,113,0.48); filter: brightness(1.08); }
     }
     #suicide-ticker { color: #f87171; text-shadow: 0 0 8px rgba(248,113,113,0.6), 0 0 18px rgba(248,113,113,0.4); transition: all 0.1s linear; display:inline-block; will-change: transform, text-shadow, filter; animation: tickerPulse 2.2s ease-in-out infinite; margin-top:2px; }
+    /* Insights card styling */
+    #insights-card { background: linear-gradient(135deg, rgba(30,58,138,0.4) 0%, rgba(15,23,42,0.4) 100%); border:1.5px solid rgba(59,130,246,0.3); border-radius:14px; padding:14px; margin-top:12px; display:none; }
+    #insights-card.active { display:block; }
+    #insights-card .insights-header { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+    #insights-card .insights-icon { font-size:1.4rem; color:#60a5fa; }
+    /* Reset selection button */
+    #reset-selection-btn { background:transparent; border:1px solid rgba(255,255,255,0.06); color:var(--ink); padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:700; min-width:140px; }
+    #reset-selection-btn:hover { background:rgba(255,255,255,0.02); }
+    #insights-card .insights-title { font-size:0.95rem; font-weight:700; color:#f3f4f6; text-transform:uppercase; letter-spacing:0.05em; }
+    #insights-card .insights-close { cursor:pointer; font-size:1.2rem; color:#9ca3af; transition:color 0.2s ease; margin-left:auto; padding:0; background:none; border:none; }
+    #insights-card .insights-close:hover { color:#f3f4f6; }
+    #insights-card .insights-list { list-style:none; margin:0; padding:0; }
+    #insights-card .insights-list li { padding:6px 0; padding-left:24px; position:relative; font-size:0.9rem; color:#d1d5db; line-height:1.4; }
+    #insights-card .insights-list li:before { content:'→'; position:absolute; left:0; color:#60a5fa; font-weight:bold; }
+    #insights-card .insights-list li.positive:before { color:#34d399; content:'✓'; }
+    #insights-card .insights-list li.negative:before { color:#f87171; content:'!'; }
     @media (max-width:900px) { .two-up, .three-up, .chart-shell { grid-template-columns:1fr; } }
   </style>
 </head>
@@ -495,6 +511,17 @@ def build_html_dashboard(
           <div class="kpi-value" id="suicide-ticker">0</div>
           <div class="kpi-desc">Modeled from latest annual CDC mortality data; not a live death feed.</div>
         </div>
+      </div>
+      <div id="insights-card">
+        <div class="insights-header">
+          <span class="insights-icon">💡</span>
+          <span class="insights-title">Selection Insights</span>
+          <button class="insights-close" id="insights-close-btn">&times;</button>
+        </div>
+        <ul class="insights-list" id="insights-list"></ul>
+      </div>
+      <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+        <button id="reset-selection-btn">Reset Selection</button>
       </div>
     </section>
 
@@ -565,6 +592,21 @@ def build_html_dashboard(
       const KPI_AVERAGE_SUICIDE = __KPI_AVERAGE_SUICIDE__;
       const KPI_AVERAGE_HOMICIDE = __KPI_AVERAGE_HOMICIDE__;
       const KPI_AVERAGE_COVERAGE = __KPI_AVERAGE_COVERAGE__;
+      const insightsCard = document.getElementById('insights-card');
+      const insightsCloseBtn = document.getElementById('insights-close-btn');
+      insightsCloseBtn.addEventListener('click', () => {
+        insightsCard.classList.remove('active');
+        clearStateVisuals();
+      });
+      const insightsList = document.getElementById('insights-list');
+      const resetSelectionBtn = document.getElementById('reset-selection-btn');
+      if (resetSelectionBtn) {
+        resetSelectionBtn.addEventListener('click', () => {
+          // clear visuals and reset KPIs to national averages
+          clearStateVisuals();
+          try { updateKPIs(null); } catch (e) { /* updateKPIs may be defined later */ }
+        });
+      }
 
       const formatNumber = (v) => {
         if (v === null || v === undefined || Number.isNaN(v)) return 'â€”';
@@ -620,6 +662,77 @@ def build_html_dashboard(
         }, [2]);
       };
 
+      const generateInsights = (selectedIndices = null) => {
+        const scatterTrace = scatterDiv.data[0] || {};
+        const useSelection = Array.isArray(selectedIndices) && selectedIndices.length > 0;
+        if (!useSelection) {
+          insightsCard.classList.remove('active');
+          return;
+        }
+
+        const suicideValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[4]))
+          .filter((value) => Number.isFinite(value));
+        const homicideValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[3]))
+          .filter((value) => Number.isFinite(value));
+        const coverageValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[2]))
+          .filter((value) => Number.isFinite(value));
+
+        const avg = (values, fallback) => {
+          if (!values.length) return fallback;
+          return values.reduce((sum, value) => sum + value, 0) / values.length;
+        };
+
+        const selectedSuicide = avg(suicideValues, KPI_AVERAGE_SUICIDE);
+        const selectedHomicide = avg(homicideValues, KPI_AVERAGE_HOMICIDE);
+        const selectedCoverage = avg(coverageValues, KPI_AVERAGE_COVERAGE);
+
+        const insights = [];
+        const suicideDiff = selectedSuicide - KPI_AVERAGE_SUICIDE;
+        const homicideDiff = selectedHomicide - KPI_AVERAGE_HOMICIDE;
+        const coverageDiff = selectedCoverage - KPI_AVERAGE_COVERAGE;
+
+        if (Math.abs(suicideDiff) > 0.5) {
+          if (suicideDiff > 0) {
+            insights.push({ text: `${Math.abs(suicideDiff).toFixed(1)} per 100k higher suicide rate than national average`, type: 'negative' });
+          } else {
+            insights.push({ text: `${Math.abs(suicideDiff).toFixed(1)} per 100k lower suicide rate than national average`, type: 'positive' });
+          }
+        }
+
+        if (Math.abs(homicideDiff) > 0.5) {
+          if (homicideDiff > 0) {
+            insights.push({ text: `Elevated violence exposure: ${Math.abs(homicideDiff).toFixed(1)} per 100k above national homicide rate`, type: 'negative' });
+          } else {
+            insights.push({ text: `Below-average violence exposure: ${Math.abs(homicideDiff).toFixed(1)} per 100k below national homicide rate`, type: 'positive' });
+          }
+        }
+
+        if (Math.abs(coverageDiff) > 2) {
+          if (coverageDiff < 0) {
+            insights.push({ text: `Below-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% lower employer coverage`, type: 'negative' });
+          } else {
+            insights.push({ text: `Above-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% higher employer coverage`, type: 'positive' });
+          }
+        }
+
+        if (insights.length < 2 && selectedIndices.length > 1) {
+          insights.push({ text: `Selection represents ${selectedIndices.length} states with varied health and violence metrics`, type: 'neutral' });
+        }
+
+        if (!insights.length) {
+          insightsCard.classList.remove('active');
+          return;
+        }
+
+        insightsList.innerHTML = insights.map(insight => 
+          `<li class="${insight.type}">${insight.text}</li>`
+        ).join('');
+        insightsCard.classList.add('active');
+      };
+
       const updateKPIs = (selectedIndices = null) => {
         const scatterTrace = scatterDiv.data[0] || {};
         const useSelection = Array.isArray(selectedIndices) && selectedIndices.length > 0;
@@ -649,6 +762,7 @@ def build_html_dashboard(
         kpiSuicideValue.textContent = formatNumber(suicideAverage);
         kpiDvValue.textContent = formatNumber(homicideAverage);
         kpiCoverageValue.textContent = formatNumber(coverageAverage) + '%';
+        generateInsights(selectedIndices);
       };
 
       const stateMapCenters = {
@@ -731,11 +845,25 @@ def build_html_dashboard(
       };
 
       const clearStateVisuals = () => {
-        Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
-        mapDivs.forEach((div) => Plotly.relayout(div, { annotations: [] }));
+        // clear plotly selections
+        if (scatterDiv && scatterDiv.data && scatterDiv.data.length) {
+          Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
+        }
+        mapDivs.forEach((div) => {
+          try { Plotly.relayout(div, { annotations: [] }); } catch (e) {}
+        });
+        // reset internal selection state
+        selectedStateIndices = [];
+        selectedStateCodes = [];
+        selectedStateNames = [];
+        currentStateCode = null;
+        currentStateName = null;
         highlightMaps([]);
         applyMapZoom(null);
+        // remove overlay line and reset KPIs
         updateLineComparison([]);
+        try { updateKPIs(null); } catch (e) {}
+        insightsCard.classList.remove('active');
       };
       const flushStateUpdate = () => {
         if (!pendingStateUpdate) return;
@@ -879,6 +1007,27 @@ def build_html_dashboard(
 
       renderSummary();
       updateKPIs(null);
+      // ensure reset selection button exists and is wired
+      const ensureResetBtn = () => {
+        let btn = document.getElementById('reset-selection-btn');
+        if (!btn) {
+          const container = document.querySelector('.hero');
+          if (container) {
+            btn = document.createElement('button');
+            btn.id = 'reset-selection-btn';
+            btn.textContent = 'Reset Selection';
+            btn.style.cssText = 'background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--ink);padding:8px 12px;border-radius:10px;cursor:pointer;font-weight:700;min-width:140px;';
+            const wrap = document.createElement('div');
+            wrap.style.cssText = 'margin-top:10px;display:flex;justify-content:flex-end;';
+            wrap.appendChild(btn);
+            container.appendChild(wrap);
+          }
+        }
+        if (btn) {
+          btn.addEventListener('click', () => { clearStateVisuals(); try { updateKPIs(null); } catch (e) {} });
+        }
+      };
+      ensureResetBtn();
     })();
     </script>
     <script>
