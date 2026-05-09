@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 
 # DATA SOURCES:
 # - Scatterplot & Maps: data-table.csv (suicide rates), fbi_state_crime-2010-2024.csv (homicide rates), raw_data-2.csv (healthcare coverage)
-# - Line Chart: suicide-rate-vs-income-inequality.csv
+# - Line Chart: data-table (1).csv (national suicide trend) and data-table.csv (state suicide trend)
 # - Bar Chart (Domestic Violence): ENDGBV__The_Intersection_of_Domestic_Violence,_Race_Ethnicity_and_Sex_20260430.xlsx (optional, Excel file)
 
 
@@ -93,7 +93,7 @@ def build_figure(df: pd.DataFrame) -> go.Figure:
     },
     custom_data=["State", "State Code", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"],
     color_continuous_scale="Blues",
-    title="Violence Exposure (Homicide) vs Suicide Rates (Interactive) - U.S. States",
+    title="Violence Exposure and Suicide Burden Across U.S. States",
   )
 
   fig.update_layout(
@@ -128,69 +128,146 @@ def build_figure(df: pd.DataFrame) -> go.Figure:
   return fig
 
 
-def build_line_figure() -> go.Figure:
-    data = pd.read_csv(data_file("suicide-rate-vs-income-inequality.csv"))
-    us = data[data["Entity"] == "United States"].copy()
-    us["Year"] = pd.to_numeric(us["Year"])
-    us["Suicide rate"] = pd.to_numeric(us["Suicide rate"], errors="coerce")
-    us["Gini coefficient"] = pd.to_numeric(us["Gini coefficient"], errors="coerce")
-    window = us[(us["Year"] >= 1980) & (us["Year"] <= 2022)].sort_values("Year")
+def _float_or_none(value) -> float | None:
+  if pd.isna(value):
+    return None
+  return float(value)
 
-    fig = go.Figure()
-    fig.add_trace(
-      go.Scatter(
-        x=window["Year"],
-        y=window["Suicide rate"],
-        mode="lines+markers",
-        name="Suicide Rate",
-        line=dict(color="crimson", width=3),
-        marker=dict(size=7),
-      )
-    )
-    fig.add_trace(
-      go.Scatter(
-        x=window["Year"],
-        y=window["Gini coefficient"],
-        mode="lines+markers",
-        name="Gini Coefficient",
-        line=dict(color="darkorange", width=3),
-        marker=dict(size=7),
-        yaxis="y2",
-      )
-    )
-    fig.update_layout(
-      title="US Suicide Rate vs Income Inequality (2000-2022)",
-      xaxis_title="Year",
-      xaxis=dict(range=[2000, 2022]),
-      yaxis=dict(title=dict(text="Suicide Rate (per 100,000)", font=dict(color="crimson")), tickfont=dict(color="crimson")),
-      yaxis2=dict(
-        title=dict(text="Gini Coefficient (Income Inequality)", font=dict(color="darkorange")),
-        tickfont=dict(color="darkorange"),
-        overlaying="y",
-        side="right",
-      ),
-      template="plotly_white",
-      hovermode="x unified",
-      legend=dict(orientation="h", yanchor="bottom", y=0.98, xanchor="left", x=0),
-      height=380,
-      margin=dict(l=8, r=8, t=58, b=12),
-      paper_bgcolor="rgba(0,0,0,0)",
-      plot_bgcolor="#0f172a",
-      font=dict(family="Georgia, serif", color="#f3f4f6"),
-      title_font=dict(color="#f3f4f6", family="Georgia, serif", size=16),
-      hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
-    )
-    fig.update_xaxes(
-      gridcolor='rgba(255,255,255,0.08)',
-      zerolinecolor='rgba(255,255,255,0.15)'
-    )
 
-    fig.update_yaxes(
-      gridcolor='rgba(255,255,255,0.08)',
-      zerolinecolor='rgba(255,255,255,0.15)'
-    )
+def build_line_trend_data() -> dict[str, object]:
+  national_df = pd.read_csv(data_file("data-table (1).csv"))
+  national_df["Year"] = pd.to_numeric(national_df["Year"], errors="coerce")
+  national_df["Rate per 100,000"] = pd.to_numeric(national_df["Rate per 100,000"], errors="coerce")
+  national_window = national_df[national_df["Year"].between(2014, 2023)].sort_values("Year").copy()
 
-    return fig
+  gini_df = pd.read_csv(data_file("suicide-rate-vs-income-inequality.csv"))
+  gini_us = gini_df[gini_df["Entity"] == "United States"].copy()
+  gini_us["Year"] = pd.to_numeric(gini_us["Year"], errors="coerce")
+  gini_us["Gini coefficient"] = pd.to_numeric(gini_us["Gini coefficient"], errors="coerce")
+  gini_window = gini_us[gini_us["Year"].between(2014, 2023)].sort_values("Year").copy()
+
+  state_df = pd.read_csv(data_file("data-table.csv"))
+  state_df["Year"] = pd.to_numeric(state_df["Year"], errors="coerce")
+  state_df["Age-Adjusted Death Rate"] = pd.to_numeric(state_df["Age-Adjusted Death Rate"], errors="coerce")
+  state_df["Location"] = state_df["Location"].astype(str).str.strip().str.upper()
+  state_df = state_df[state_df["Location"] != "District of Columbia"].copy()
+  state_df["state_abbrev"] = state_df["Location"].map(STATE_NAME_TO_ABBREV)
+  state_df = state_df[state_df["state_abbrev"].notna()].copy()
+  state_df = state_df[state_df["Year"].between(2014, 2023)].copy()
+
+  years = [int(year) for year in national_window["Year"].tolist()]
+  state_pivot = (
+    state_df.pivot_table(index="Year", columns="state_abbrev", values="Age-Adjusted Death Rate", aggfunc="mean")
+    .reindex(years)
+  )
+
+  state_trends = {
+    code: [_float_or_none(value) for value in state_pivot[code].tolist()] if code in state_pivot.columns else [None] * len(years)
+    for code in STATE_ABBREV_TO_NAME
+  }
+
+  return {
+    "years": years,
+    "national": [_float_or_none(value) for value in national_window["Rate per 100,000"].tolist()],
+    "gini": [_float_or_none(value) for value in gini_window["Gini coefficient"].tolist()],
+    "states": state_trends,
+    "yaxis_range": [
+      float(pd.concat([national_window["Rate per 100,000"], state_pivot.stack()]).min()) - 1,
+      float(pd.concat([national_window["Rate per 100,000"], state_pivot.stack()]).max()) + 1,
+    ],
+    "yaxis2_range": [
+      float(gini_window["Gini coefficient"].min()) - 0.01,
+      float(gini_window["Gini coefficient"].max()) + 0.01,
+    ],
+  }
+
+
+def build_line_figure(trend_data: dict[str, object]) -> go.Figure:
+  years = list(trend_data.get("years", []))
+  national = list(trend_data.get("national", []))
+  gini = list(trend_data.get("gini", []))
+  yaxis_range = trend_data.get("yaxis_range", None)
+  yaxis2_range = trend_data.get("yaxis2_range", None)
+
+  fig = go.Figure()
+  fig.add_trace(
+    go.Scatter(
+      x=years,
+      y=national,
+      mode="lines+markers",
+      name="National Suicide Rate",
+      line=dict(color="crimson", width=3),
+      marker=dict(size=7),
+      opacity=0.35,
+      hovertemplate="Year %{x}<br>National rate: %{y:.1f}<extra></extra>",
+    )
+  )
+  fig.add_trace(
+    go.Scatter(
+      x=years,
+      y=gini,
+      mode="lines+markers",
+      name="Gini Coefficient",
+      line=dict(color="darkorange", width=3),
+      marker=dict(size=7),
+      yaxis="y2",
+      hovertemplate="Year %{x}<br>Gini coefficient: %{y:.3f}<extra></extra>",
+    )
+  )
+  fig.add_trace(
+    go.Scatter(
+      x=years,
+      y=[None] * len(years),
+      mode="lines+markers",
+      name="Selected States Average",
+      line=dict(color="#60a5fa", width=4, dash="dot"),
+      marker=dict(size=7),
+      visible=False,
+      opacity=0,
+      hovertemplate="Year %{x}<br>Selected states average: %{y:.1f}<extra></extra>",
+    )
+  )
+  fig.update_layout(
+    title="National Suicide Trends Compared to Income Inequality",
+    xaxis_title="Year",
+    yaxis=dict(
+      title=dict(text="Suicide Rate (per 100,000)", font=dict(color="crimson")),
+      tickfont=dict(color="crimson"),
+      range=yaxis_range,
+      fixedrange=True,
+      autorange=False,
+    ),
+    yaxis2=dict(
+      title=dict(text="Gini Coefficient (Income Inequality)", font=dict(color="darkorange")),
+      tickfont=dict(color="darkorange"),
+      overlaying="y",
+      side="right",
+      range=yaxis2_range,
+      fixedrange=True,
+      autorange=False,
+    ),
+    template="plotly_white",
+    hovermode="x unified",
+    legend=dict(orientation="h", yanchor="bottom", y=0.98, xanchor="left", x=0),
+    height=380,
+    margin=dict(l=8, r=8, t=58, b=12),
+    paper_bgcolor="rgba(0,0,0,0)",
+    plot_bgcolor="#0f172a",
+    font=dict(family="Georgia, serif", color="#f3f4f6"),
+    title_font=dict(color="#f3f4f6", family="Georgia, serif", size=16),
+    hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
+  )
+  fig.update_xaxes(
+    gridcolor='rgba(255,255,255,0.08)',
+    zerolinecolor='rgba(255,255,255,0.15)'
+  )
+
+  fig.update_yaxes(
+    gridcolor='rgba(255,255,255,0.08)',
+    zerolinecolor='rgba(255,255,255,0.15)'
+  )
+
+  return fig
 
 
 def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
@@ -254,15 +331,15 @@ def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
 
     fig_suicide = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["Suicide_Rate"], locationmode="USA-states", colorscale="YlOrRd", colorbar=dict(title="Rate", len=0.75), hovertemplate="<b>%{location}</b><br>Suicide Rate: %{z:.1f} per 100k<extra></extra>"))
     fig_suicide.update_geos(**common_geo)
-    fig_suicide.update_layout(title="Map 1: Suicide Rate (2024)", **common_layout)
+    fig_suicide.update_layout(title="Regional Suicide Burden", **common_layout)
 
     fig_murder = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["murder_rate"], locationmode="USA-states", colorscale="Purples", colorbar=dict(title="Rate", len=0.75), hovertemplate="<b>%{location}</b><br>Murder Rate: %{z:.2f} per 100k<extra></extra>"))
     fig_murder.update_geos(**common_geo)
-    fig_murder.update_layout(title="Map 2: Murder Rate (2024)", **common_layout)
+    fig_murder.update_layout(title="Violence Exposure", **common_layout)
 
     fig_coverage = go.Figure(data=go.Choropleth(locations=merged["state_abbrev"], z=merged["Employer_Coverage_Pct"], locationmode="USA-states", colorscale="Blues", colorbar=dict(title="%", len=0.75), hovertemplate="<b>%{location}</b><br>Employer Coverage: %{z:.1f}%<extra></extra>"))
     fig_coverage.update_geos(**common_geo)
-    fig_coverage.update_layout(title="Map 3: Employer Health Coverage (2024)", **common_layout)
+    fig_coverage.update_layout(title="Healthcare Access", **common_layout)
     
     for fig in [fig_suicide, fig_murder, fig_coverage]:
       fig.update_geos(
@@ -330,6 +407,7 @@ def compute_kpi_averages(df: pd.DataFrame) -> dict[str, float]:
 def build_html_dashboard(
     scatter_html: str,
     line_html: str,
+  line_trend_data: dict[str, object],
     map1_html: str,
     map2_html: str,
     map3_html: str,
@@ -388,6 +466,22 @@ def build_html_dashboard(
       50% { transform: scale(1.035); text-shadow: 0 0 12px rgba(248,113,113,0.78), 0 0 26px rgba(248,113,113,0.48); filter: brightness(1.08); }
     }
     #suicide-ticker { color: #f87171; text-shadow: 0 0 8px rgba(248,113,113,0.6), 0 0 18px rgba(248,113,113,0.4); transition: all 0.1s linear; display:inline-block; will-change: transform, text-shadow, filter; animation: tickerPulse 2.2s ease-in-out infinite; margin-top:2px; }
+    /* Insights card styling */
+    #insights-card { background: linear-gradient(135deg, rgba(30,58,138,0.4) 0%, rgba(15,23,42,0.4) 100%); border:1.5px solid rgba(59,130,246,0.3); border-radius:14px; padding:14px; margin-top:12px; display:none; }
+    #insights-card.active { display:block; }
+    #insights-card .insights-header { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+    #insights-card .insights-icon { font-size:1.4rem; color:#60a5fa; }
+    /* Reset selection button */
+    #reset-selection-btn { background:transparent; border:1px solid rgba(255,255,255,0.06); color:var(--ink); padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:700; min-width:140px; }
+    #reset-selection-btn:hover { background:rgba(255,255,255,0.02); }
+    #insights-card .insights-title { font-size:0.95rem; font-weight:700; color:#f3f4f6; text-transform:uppercase; letter-spacing:0.05em; }
+    #insights-card .insights-close { cursor:pointer; font-size:1.2rem; color:#9ca3af; transition:color 0.2s ease; margin-left:auto; padding:0; background:none; border:none; }
+    #insights-card .insights-close:hover { color:#f3f4f6; }
+    #insights-card .insights-list { list-style:none; margin:0; padding:0; }
+    #insights-card .insights-list li { padding:6px 0; padding-left:24px; position:relative; font-size:0.9rem; color:#d1d5db; line-height:1.4; }
+    #insights-card .insights-list li:before { content:'→'; position:absolute; left:0; color:#60a5fa; font-weight:bold; }
+    #insights-card .insights-list li.positive:before { color:#34d399; content:'✓'; }
+    #insights-card .insights-list li.negative:before { color:#f87171; content:'!'; }
     @media (max-width:900px) { .two-up, .three-up, .chart-shell { grid-template-columns:1fr; } }
   </style>
 </head>
@@ -417,6 +511,17 @@ def build_html_dashboard(
           <div class="kpi-value" id="suicide-ticker">0</div>
           <div class="kpi-desc">Modeled from latest annual CDC mortality data; not a live death feed.</div>
         </div>
+      </div>
+      <div id="insights-card">
+        <div class="insights-header">
+          <span class="insights-icon">💡</span>
+          <span class="insights-title">Selection Insights</span>
+          <button class="insights-close" id="insights-close-btn">&times;</button>
+        </div>
+        <ul class="insights-list" id="insights-list"></ul>
+      </div>
+      <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+        <button id="reset-selection-btn">Reset Selection</button>
       </div>
     </section>
 
@@ -457,6 +562,9 @@ def build_html_dashboard(
       const mapDivs = [map1Div, map2Div, map3Div];
       const mapMetrics = ['Suicide rate', 'Murder rate', 'Employer coverage'];
       const stateIndexByCode = new Map((scatterDiv.data[0].customdata || []).map((row, index) => [row[1], index]));
+      const lineTrendData = __LINE_TREND_DATA__;
+      const lineYears = Array.isArray(lineTrendData.years) ? lineTrendData.years : [];
+      const stateTrendLookup = lineTrendData.states || {};
       
       // Build lookup table for state suicide rates from scatter plot
       const suicideRateLookup = {};
@@ -484,6 +592,21 @@ def build_html_dashboard(
       const KPI_AVERAGE_SUICIDE = __KPI_AVERAGE_SUICIDE__;
       const KPI_AVERAGE_HOMICIDE = __KPI_AVERAGE_HOMICIDE__;
       const KPI_AVERAGE_COVERAGE = __KPI_AVERAGE_COVERAGE__;
+      const insightsCard = document.getElementById('insights-card');
+      const insightsCloseBtn = document.getElementById('insights-close-btn');
+      insightsCloseBtn.addEventListener('click', () => {
+        insightsCard.classList.remove('active');
+        clearStateVisuals();
+      });
+      const insightsList = document.getElementById('insights-list');
+      const resetSelectionBtn = document.getElementById('reset-selection-btn');
+      if (resetSelectionBtn) {
+        resetSelectionBtn.addEventListener('click', () => {
+          // clear visuals and reset KPIs to national averages
+          clearStateVisuals();
+          try { updateKPIs(null); } catch (e) { /* updateKPIs may be defined later */ }
+        });
+      }
 
       const formatNumber = (v) => {
         if (v === null || v === undefined || Number.isNaN(v)) return 'â€”';
@@ -510,6 +633,104 @@ def build_html_dashboard(
           });
           return found ? total : null;
         } catch (e) { return null; }
+      };
+
+      const updateLineComparison = (selectedCodes = []) => {
+        if (!lineDiv || !lineDiv.data || lineDiv.data.length < 3) return;
+        const uniqueCodes = [...new Set((selectedCodes || []).filter(Boolean))];
+        if (!uniqueCodes.length) {
+          Plotly.restyle(lineDiv, {
+            y: [Array(lineYears.length).fill(null)],
+            visible: [false],
+            opacity: [0],
+          }, [2]);
+          return;
+        }
+
+        const selectedTrend = lineYears.map((_, index) => {
+          const values = uniqueCodes
+            .map((code) => Number(stateTrendLookup?.[code]?.[index]))
+            .filter((value) => Number.isFinite(value));
+          if (!values.length) return null;
+          return values.reduce((sum, value) => sum + value, 0) / values.length;
+        });
+
+        Plotly.restyle(lineDiv, {
+          y: [selectedTrend],
+          visible: [true],
+          opacity: [1],
+        }, [2]);
+      };
+
+      const generateInsights = (selectedIndices = null) => {
+        const scatterTrace = scatterDiv.data[0] || {};
+        const useSelection = Array.isArray(selectedIndices) && selectedIndices.length > 0;
+        if (!useSelection) {
+          insightsCard.classList.remove('active');
+          return;
+        }
+
+        const suicideValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[4]))
+          .filter((value) => Number.isFinite(value));
+        const homicideValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[3]))
+          .filter((value) => Number.isFinite(value));
+        const coverageValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[2]))
+          .filter((value) => Number.isFinite(value));
+
+        const avg = (values, fallback) => {
+          if (!values.length) return fallback;
+          return values.reduce((sum, value) => sum + value, 0) / values.length;
+        };
+
+        const selectedSuicide = avg(suicideValues, KPI_AVERAGE_SUICIDE);
+        const selectedHomicide = avg(homicideValues, KPI_AVERAGE_HOMICIDE);
+        const selectedCoverage = avg(coverageValues, KPI_AVERAGE_COVERAGE);
+
+        const insights = [];
+        const suicideDiff = selectedSuicide - KPI_AVERAGE_SUICIDE;
+        const homicideDiff = selectedHomicide - KPI_AVERAGE_HOMICIDE;
+        const coverageDiff = selectedCoverage - KPI_AVERAGE_COVERAGE;
+
+        if (Math.abs(suicideDiff) > 0.5) {
+          if (suicideDiff > 0) {
+            insights.push({ text: `${Math.abs(suicideDiff).toFixed(1)} per 100k higher suicide rate than national average`, type: 'negative' });
+          } else {
+            insights.push({ text: `${Math.abs(suicideDiff).toFixed(1)} per 100k lower suicide rate than national average`, type: 'positive' });
+          }
+        }
+
+        if (Math.abs(homicideDiff) > 0.5) {
+          if (homicideDiff > 0) {
+            insights.push({ text: `Elevated violence exposure: ${Math.abs(homicideDiff).toFixed(1)} per 100k above national homicide rate`, type: 'negative' });
+          } else {
+            insights.push({ text: `Below-average violence exposure: ${Math.abs(homicideDiff).toFixed(1)} per 100k below national homicide rate`, type: 'positive' });
+          }
+        }
+
+        if (Math.abs(coverageDiff) > 2) {
+          if (coverageDiff < 0) {
+            insights.push({ text: `Below-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% lower employer coverage`, type: 'negative' });
+          } else {
+            insights.push({ text: `Above-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% higher employer coverage`, type: 'positive' });
+          }
+        }
+
+        if (insights.length < 2 && selectedIndices.length > 1) {
+          insights.push({ text: `Selection represents ${selectedIndices.length} states with varied health and violence metrics`, type: 'neutral' });
+        }
+
+        if (!insights.length) {
+          insightsCard.classList.remove('active');
+          return;
+        }
+
+        insightsList.innerHTML = insights.map(insight => 
+          `<li class="${insight.type}">${insight.text}</li>`
+        ).join('');
+        insightsCard.classList.add('active');
       };
 
       const updateKPIs = (selectedIndices = null) => {
@@ -541,6 +762,7 @@ def build_html_dashboard(
         kpiSuicideValue.textContent = formatNumber(suicideAverage);
         kpiDvValue.textContent = formatNumber(homicideAverage);
         kpiCoverageValue.textContent = formatNumber(coverageAverage) + '%';
+        generateInsights(selectedIndices);
       };
 
       const stateMapCenters = {
@@ -623,10 +845,25 @@ def build_html_dashboard(
       };
 
       const clearStateVisuals = () => {
-        Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
-        mapDivs.forEach((div) => Plotly.relayout(div, { annotations: [] }));
+        // clear plotly selections
+        if (scatterDiv && scatterDiv.data && scatterDiv.data.length) {
+          Plotly.restyle(scatterDiv, { selectedpoints: [null] }, [0]);
+        }
+        mapDivs.forEach((div) => {
+          try { Plotly.relayout(div, { annotations: [] }); } catch (e) {}
+        });
+        // reset internal selection state
+        selectedStateIndices = [];
+        selectedStateCodes = [];
+        selectedStateNames = [];
+        currentStateCode = null;
+        currentStateName = null;
         highlightMaps([]);
         applyMapZoom(null);
+        // remove overlay line and reset KPIs
+        updateLineComparison([]);
+        try { updateKPIs(null); } catch (e) {}
+        insightsCard.classList.remove('active');
       };
       const flushStateUpdate = () => {
         if (!pendingStateUpdate) return;
@@ -659,6 +896,7 @@ def build_html_dashboard(
 
         renderSummary();
         updateKPIs(selectedStateIndices.length ? selectedStateIndices : null);
+        updateLineComparison(selectedStateCodes);
       };
       const scheduleStateUpdate = (stateCode, stateName, source = 'hover') => {
         if (locked && source === 'hover') return;
@@ -701,6 +939,34 @@ def build_html_dashboard(
         const customData = point.customdata || [];
         scheduleStateUpdate(customData[1], customData[0], 'hover');
       });
+      scatterDiv.on('plotly_selected', (eventData) => {
+        const points = eventData && eventData.points ? eventData.points : [];
+        if (!points.length) {
+          currentStateCode = null;
+          currentStateName = null;
+          selectedStateIndices = [];
+          selectedStateCodes = [];
+          selectedStateNames = [];
+          clearStateVisuals();
+          renderSummary();
+          updateKPIs(null);
+          return;
+        }
+
+        selectedStateIndices = points
+          .map((point) => (Number.isInteger(point.pointIndex) ? point.pointIndex : point.pointNumber))
+          .filter((index) => Number.isInteger(index));
+        selectedStateCodes = points.map((point) => point.customdata?.[1]).filter(Boolean);
+        selectedStateNames = points.map((point) => point.customdata?.[0]).filter(Boolean);
+        currentStateCode = selectedStateCodes[0] || null;
+        currentStateName = selectedStateNames[0] || null;
+
+        Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
+        highlightMaps(selectedStateCodes);
+        updateKPIs(selectedStateIndices);
+        updateLineComparison(selectedStateCodes);
+        renderSummary();
+      });
             scatterDiv.on('plotly_click', (eventData) => {
         const point = eventData.points[0];
         const customData = point.customdata || [];
@@ -715,6 +981,7 @@ def build_html_dashboard(
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
         highlightMaps(selectedStateCodes);
         updateKPIs(selectedStateIndices);
+        updateLineComparison(selectedStateCodes);
 
         scheduleStateUpdate(customData[1], customData[0], 'click');
       });
@@ -725,13 +992,7 @@ def build_html_dashboard(
       });
 
       lineDiv.on('plotly_unhover', () => {
-        if (!locked) {
-          currentStateCode = null;
-          currentStateName = null;
-          clearStateVisuals();
-          renderSummary();
-          updateKPIs(null);
-        }
+        if (!locked) renderSummary();
       });
 
       if (barDiv) {
@@ -746,6 +1007,27 @@ def build_html_dashboard(
 
       renderSummary();
       updateKPIs(null);
+      // ensure reset selection button exists and is wired
+      const ensureResetBtn = () => {
+        let btn = document.getElementById('reset-selection-btn');
+        if (!btn) {
+          const container = document.querySelector('.hero');
+          if (container) {
+            btn = document.createElement('button');
+            btn.id = 'reset-selection-btn';
+            btn.textContent = 'Reset Selection';
+            btn.style.cssText = 'background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--ink);padding:8px 12px;border-radius:10px;cursor:pointer;font-weight:700;min-width:140px;';
+            const wrap = document.createElement('div');
+            wrap.style.cssText = 'margin-top:10px;display:flex;justify-content:flex-end;';
+            wrap.appendChild(btn);
+            container.appendChild(wrap);
+          }
+        }
+        if (btn) {
+          btn.addEventListener('click', () => { clearStateVisuals(); try { updateKPIs(null); } catch (e) {} });
+        }
+      };
+      ensureResetBtn();
     })();
     </script>
     <script>
@@ -777,6 +1059,7 @@ def build_html_dashboard(
         template
         .replace("__SCATTER_HTML__", scatter_html)
         .replace("__LINE_HTML__", line_html)
+      .replace("__LINE_TREND_DATA__", json.dumps(line_trend_data))
         .replace("__MAP1_HTML__", map1_html)
         .replace("__MAP2_HTML__", map2_html)
         .replace("__MAP3_HTML__", map3_html)
@@ -801,7 +1084,8 @@ def main() -> None:
     df = build_data()
     kpi_averages = compute_kpi_averages(df)
     scatter_fig = build_figure(df)
-    line_fig = build_line_figure()
+    line_trend_data = build_line_trend_data()
+    line_fig = build_line_figure(line_trend_data)
     map1_fig, map2_fig, map3_fig = build_map_figures()
     dv_fig = build_domestic_violence_figure()
 
@@ -812,7 +1096,7 @@ def main() -> None:
     map3_html = map3_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=MAP3_DIV_ID)
     dv_html = dv_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=BAR_DIV_ID) if dv_fig else None
 
-    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, map1_html, map2_html, map3_html, dv_html, kpi_averages), encoding="utf-8")
+    OUTPUT_HTML.write_text(build_html_dashboard(scatter_html, line_html, line_trend_data, map1_html, map2_html, map3_html, dv_html, kpi_averages), encoding="utf-8")
     print(f"Wrote {OUTPUT_HTML}")
 
 
