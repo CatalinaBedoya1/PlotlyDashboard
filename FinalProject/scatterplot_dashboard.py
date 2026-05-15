@@ -18,6 +18,7 @@ SCATTER_DIV_ID = "violence-exposure-scatter"
 LINE_DIV_ID = "us-suicide-rates-line"
 PIE_DIV_ID = "insurance-mix-pie"
 STATE_YEAR_MAP_DIV_ID = "us-state-year-scroll-map"
+COUNTY_MAP_DIV_ID = "county-map"
 SUMMARY_DIV_ID = "dashboard-selection-summary"
 
 STATE_ABBREV_TO_NAME = {
@@ -31,6 +32,16 @@ STATE_ABBREV_TO_NAME = {
 }
 
 STATE_NAME_TO_ABBREV = {state.upper(): abbrev for abbrev, state in STATE_ABBREV_TO_NAME.items()}
+
+STATE_FIPS_MAP = {
+    1: "AL", 2: "AK", 4: "AZ", 5: "AR", 6: "CA", 8: "CO", 9: "CT", 10: "DE", 11: "DC",
+    12: "FL", 13: "GA", 15: "HI", 16: "ID", 17: "IL", 18: "IN", 19: "IA", 20: "KS",
+    21: "KY", 22: "LA", 23: "ME", 24: "MD", 25: "MA", 26: "MI", 27: "MN", 28: "MS",
+    29: "MO", 30: "MT", 31: "NE", 32: "NV", 33: "NH", 34: "NJ", 35: "NM", 36: "NY",
+    37: "NC", 38: "ND", 39: "OH", 40: "OK", 41: "OR", 42: "PA", 44: "RI", 45: "SC",
+    46: "SD", 47: "TN", 48: "TX", 49: "UT", 50: "VT", 51: "VA", 53: "WA", 54: "WV",
+    55: "WI", 56: "WY", 72: "PR",
+}
 
 
 def data_file(name: str) -> Path:
@@ -69,9 +80,32 @@ def build_data() -> pd.DataFrame:
   coverage_df["Healthcare Coverage"] = pd.to_numeric(coverage_df["Employer"], errors="coerce") * 100
   coverage_df = coverage_df[["state_abbrev", "Healthcare Coverage"]].dropna()
 
-  merged = suicide_df.merge(homicide_df, on="state_abbrev", how="inner").merge(coverage_df, on="state_abbrev", how="inner")
+  uninsured_df = pd.read_csv(data_file("HealthinsurancecoverageUS.csv"))
+  uninsured_df = uninsured_df[uninsured_df["Location"].notna()].copy()
+  uninsured_df["Location"] = uninsured_df["Location"].astype(str).str.strip().str.upper()
+  uninsured_df = uninsured_df[uninsured_df["Location"] != "DISTRICT OF COLUMBIA"].copy()
+  uninsured_df["state_abbrev"] = uninsured_df["Location"].map(STATE_NAME_TO_ABBREV)
+  uninsured_df = uninsured_df[uninsured_df["state_abbrev"].notna()].copy()
+
+  uninsured_cols = [
+    col for col in uninsured_df.columns
+    if re.match(r"^\d{4}__Uninsured$", str(col))
+  ]
+  if uninsured_cols:
+    latest_uninsured_col = max(uninsured_cols, key=lambda col: int(str(col).split("__", 1)[0]))
+    uninsured_df["Uninsured Rate"] = pd.to_numeric(uninsured_df[latest_uninsured_col], errors="coerce") * 100
+  else:
+    uninsured_df["Uninsured Rate"] = pd.NA
+  uninsured_df = uninsured_df[["state_abbrev", "Uninsured Rate"]].drop_duplicates(subset=["state_abbrev"])
+
+  merged = (
+    suicide_df
+    .merge(homicide_df, on="state_abbrev", how="inner")
+    .merge(coverage_df, on="state_abbrev", how="inner")
+    .merge(uninsured_df, on="state_abbrev", how="left")
+  )
   merged["State"] = merged["state_abbrev"].map(STATE_ABBREV_TO_NAME)
-  merged = merged[["State", "state_abbrev", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"]].sort_values("State").reset_index(drop=True)
+  merged = merged[["State", "state_abbrev", "Healthcare Coverage", "Uninsured Rate", "Homicide Rate", "Suicide Rate"]].sort_values("State").reset_index(drop=True)
   merged = merged.rename(columns={"state_abbrev": "State Code"})
   return merged
 
@@ -87,10 +121,11 @@ def build_figure(df: pd.DataFrame) -> go.Figure:
     hover_data={
       "State Code": True,
       "Healthcare Coverage": ":.1f",
+      "Uninsured Rate": ":.1f",
       "Homicide Rate": ":.2f",
       "Suicide Rate": ":.2f",
     },
-    custom_data=["State", "State Code", "Healthcare Coverage", "Homicide Rate", "Suicide Rate"],
+    custom_data=["State", "State Code", "Healthcare Coverage", "Homicide Rate", "Suicide Rate", "Uninsured Rate"],
     color_continuous_scale="Blues",
     title="Violence Exposure and Suicide Burden Across U.S. States",
   )
@@ -386,13 +421,12 @@ def build_state_year_scroll_figure() -> go.Figure:
     locationmode="USA-states",
     color="Death Rate",
     scope="usa",
-    animation_frame="YEAR",
     color_continuous_scale="YlOrRd",
     range_color=(float(df["Death Rate"].min()), float(df["Death Rate"].max())),
     hover_name="state_abbrev",
     hover_data={"YEAR": True, "Deaths": ":,.0f", "Death Rate": ":.1f", "state_abbrev": False},
     labels={"Death Rate": "Suicide rate per 100k"},
-    title="U.S. Suicide Rates by State Over Time (Year Scroll)",
+    title="U.S. Suicide Rates by State (Latest Year)",
   )
   fig.update_layout(
     margin=dict(l=8, r=8, t=58, b=8),
@@ -405,6 +439,60 @@ def build_state_year_scroll_figure() -> go.Figure:
     coloraxis_colorbar=dict(title="Rate"),
   )
   return fig
+
+
+def build_state_pie_data() -> dict:
+  """
+  Build a lookup dict: {location_key: {year: {category: value, ...}, ...}, ...}
+  location_key is 'US' for United States and the 2-letter abbreviation for states.
+  """
+  STATE_NAME_TO_ABBREV = {
+    "United States": "US",
+    "Alabama": "AL", "Alaska": "AK", "Arizona": "AZ", "Arkansas": "AR",
+    "California": "CA", "Colorado": "CO", "Connecticut": "CT", "Delaware": "DE",
+    "Florida": "FL", "Georgia": "GA", "Hawaii": "HI", "Idaho": "ID",
+    "Illinois": "IL", "Indiana": "IN", "Iowa": "IA", "Kansas": "KS",
+    "Kentucky": "KY", "Louisiana": "LA", "Maine": "ME", "Maryland": "MD",
+    "Massachusetts": "MA", "Michigan": "MI", "Minnesota": "MN", "Mississippi": "MS",
+    "Missouri": "MO", "Montana": "MT", "Nebraska": "NE", "Nevada": "NV",
+    "New Hampshire": "NH", "New Jersey": "NJ", "New Mexico": "NM", "New York": "NY",
+    "North Carolina": "NC", "North Dakota": "ND", "Ohio": "OH", "Oklahoma": "OK",
+    "Oregon": "OR", "Pennsylvania": "PA", "Rhode Island": "RI", "South Carolina": "SC",
+    "South Dakota": "SD", "Tennessee": "TN", "Texas": "TX", "Utah": "UT",
+    "Vermont": "VT", "Virginia": "VA", "Washington": "WA", "West Virginia": "WV",
+    "Wisconsin": "WI", "Wyoming": "WY",
+  }
+  coverage_df = pd.read_csv(data_file("HealthinsurancecoverageUS.csv"))
+  coverage_df = coverage_df[coverage_df["Location"].notna()].copy()
+  coverage_df["Location"] = coverage_df["Location"].astype(str).str.strip()
+  pattern = re.compile(r"^(\d{4})__(.+)$")
+  category_order = ["Employer", "Non-Group", "Medicaid", "Medicare", "Military", "Uninsured"]
+
+  result: dict = {}
+  for _, row in coverage_df.iterrows():
+    loc = str(row["Location"])
+    key = STATE_NAME_TO_ABBREV.get(loc)
+    if key is None:
+      continue
+    year_data: dict = {}
+    for col in coverage_df.columns:
+      m = pattern.match(str(col))
+      if not m:
+        continue
+      year, cat = m.groups()
+      if cat.strip().lower() == "total":
+        continue
+      val = pd.to_numeric(pd.Series([row[col]]), errors="coerce").iloc[0]
+      if pd.isna(val):
+        continue
+      year_data.setdefault(year, {})[cat] = round(float(val), 6)
+    # sort categories
+    for year, cats in year_data.items():
+      ordered = {c: cats[c] for c in category_order if c in cats}
+      ordered.update({c: cats[c] for c in cats if c not in category_order})
+      year_data[year] = ordered
+    result[key] = year_data
+  return result
 
 
 def build_insurance_pie_figure() -> go.Figure:
@@ -441,30 +529,8 @@ def build_insurance_pie_figure() -> go.Figure:
   category_order = ["Employer", "Non-Group", "Medicaid", "Medicare", "Military", "Uninsured"]
   years = sorted(coverage_by_year.keys(), key=lambda year: int(year))
 
-  fig = go.Figure()
-  for idx, year in enumerate(years):
-    items = coverage_by_year[year]
-    ordered = [item for category in category_order for item in items if item[0] == category]
-    extras = [item for item in items if item[0] not in category_order]
-    ordered_items = ordered + extras
-
-    labels = [item[0] for item in ordered_items]
-    values = [item[1] for item in ordered_items]
-
-    fig.add_trace(
-      go.Pie(
-        labels=labels,
-        values=values,
-        name=year,
-        visible=(idx == len(years) - 1),
-        textinfo="label+percent",
-        sort=False,
-        hole=0.28,
-        hovertemplate="%{label}<br>%{percent}<extra></extra>",
-      )
-    )
-
   if not years:
+    fig = go.Figure()
     fig.update_layout(
       title="Health Insurance Breakdown (National)",
       paper_bgcolor="rgba(0,0,0,0)",
@@ -473,23 +539,24 @@ def build_insurance_pie_figure() -> go.Figure:
     )
     return fig
 
-  buttons = []
-  for idx, year in enumerate(years):
-    visible = [False] * len(years)
-    visible[idx] = True
-    buttons.append(
-      dict(
-        label=year,
-        method="update",
-        args=[
-          {"visible": visible},
-          {"title": f"Health Insurance Breakdown (National) - {year}"},
-        ],
-      )
-    )
+  latest_year = years[-1]
+  items = coverage_by_year[latest_year]
+  ordered = [item for cat in category_order for item in items if item[0] == cat]
+  extras = [item for item in items if item[0] not in category_order]
+  ordered_items = ordered + extras
+
+  fig = go.Figure(go.Pie(
+    labels=[item[0] for item in ordered_items],
+    values=[item[1] for item in ordered_items],
+    name=latest_year,
+    textinfo="label+percent",
+    sort=False,
+    hole=0.28,
+    hovertemplate="%{label}<br>%{percent}<extra></extra>",
+  ))
 
   fig.update_layout(
-    title=f"Health Insurance Breakdown (National) - {years[-1]}",
+    title=f"Health Insurance Breakdown (National) - {latest_year}",
     margin=dict(l=8, r=8, t=58, b=8),
     height=420,
     paper_bgcolor="rgba(0,0,0,0)",
@@ -498,17 +565,6 @@ def build_insurance_pie_figure() -> go.Figure:
     title_font=dict(color="#f3f4f6", family="Georgia, serif", size=14),
     hoverlabel=dict(bgcolor="#111827", font=dict(color="#f3f4f6")),
     showlegend=False,
-    updatemenus=[
-      dict(
-        buttons=buttons,
-        direction="down",
-        x=1.02,
-        y=1.0,
-        xanchor="left",
-        yanchor="top",
-        showactive=True,
-      )
-    ],
   )
 
   return fig
@@ -524,7 +580,7 @@ def build_map_figures() -> tuple[go.Figure, go.Figure, go.Figure]:
         "MASSACHUSETTS": "MA", "MICHIGAN": "MI", "MINNESOTA": "MN", "MISSISSIPPI": "MS",
         "MISSOURI": "MO", "MONTANA": "MT", "NEBRASKA": "NE", "NEVADA": "NV",
         "NEW HAMPSHIRE": "NH", "NEW JERSEY": "NJ", "NEW MEXICO": "NM", "NEW YORK": "NY",
-        "NORTH CAROLINA": "NC", "NORTH DAKOTA": "ND", "OHIO": "OH", "OKLAHOMA": "OK",
+        "NORTH CAROLINA": "NC", "NORTH DAKOTA": "ND", "OHIO": "OH", "Oklahoma": "OK",
         "OREGON": "OR", "PENNSYLVANIA": "PA", "RHODE ISLAND": "RI", "SOUTH CAROLINA": "SC",
         "SOUTH DAKOTA": "SD", "TENNESSEE": "TN", "TEXAS": "TX", "UTAH": "UT",
         "VERMONT": "VT", "VIRGINIA": "VA", "WASHINGTON": "WA", "WEST VIRGINIA": "WV",
@@ -1006,17 +1062,20 @@ def build_state_zoom_ranges() -> dict[str, dict[str, list[float]]]:
 def build_html_dashboard(
     scatter_html: str,
     line_html: str,
-  pie_html: str,
+    pie_html: str,
     state_year_map_html: str,
-    line_trend_data: dict[str, object],
-    kpi_averages: dict[str, float] | None = None,
+    county_map_html: str,
+    line_trend_data: dict,
+    state_zoom_ranges: dict,
+    county_geojson: dict,
+    county_data: pd.DataFrame,
+    kpi_averages: dict,
 ) -> str:
-    kpi_averages = kpi_averages or {}
-    suicide_avg = kpi_averages.get("suicide_rate", 0.0)
-    homicide_avg = kpi_averages.get("homicide_rate", 0.0)
-    coverage_avg = kpi_averages.get("employer_coverage", 0.0)
-
-    template = """<!DOCTYPE html>
+    suicide_avg = kpi_averages["suicide_avg"]
+    homicide_avg = kpi_averages["homicide_avg"]
+    coverage_avg = kpi_averages["coverage_avg"]
+    return (
+        """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -1065,9 +1124,14 @@ def build_html_dashboard(
     #insights-card.active { display:block; }
     #insights-card .insights-header { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
     #insights-card .insights-icon { font-size:1.4rem; color:#60a5fa; }
+    /* County map drilldown */
+    #county-map-drilldown { display:none; }
+    #county-map-drilldown.active { display:block; margin-top:10px; }
     /* Reset selection button */
     #reset-selection-btn { background:transparent; border:1px solid rgba(255,255,255,0.06); color:var(--ink); padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:700; min-width:140px; }
     #reset-selection-btn:hover { background:rgba(255,255,255,0.02); }
+    #state-filter-select { background:#0f172a; border:1px solid rgba(255,255,255,0.12); color:var(--ink); padding:8px 12px; border-radius:10px; min-width:220px; font-weight:600; }
+    #state-filter-select option { background:#0f172a; color:var(--ink); }
     #insights-card .insights-title { font-size:0.95rem; font-weight:700; color:#f3f4f6; text-transform:uppercase; letter-spacing:0.05em; }
     #insights-card .insights-close { cursor:pointer; font-size:1.2rem; color:#9ca3af; transition:color 0.2s ease; margin-left:auto; padding:0; background:none; border:none; }
     #insights-card .insights-close:hover { color:#f3f4f6; }
@@ -1119,11 +1183,33 @@ def build_html_dashboard(
         </div>
         <ul class="insights-list" id="insights-list"></ul>
       </div>
-      <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+      <div style="margin-top:10px; display:flex; justify-content:flex-end; gap:8px; align-items:center;">
+        <select id="state-filter-select" aria-label="Filter states">
+          <option value="">Filter States</option>
+        </select>
         <button id="reset-selection-btn">Reset Selection</button>
       </div>
     </section>
 
+
+    <section class="section">
+      <div class="two-up">
+        <div>
+          <div class="chart-wrap chart-wrap-scatter"><div class="plot">__SCATTER_HTML__</div></div>
+          <div class="chart-wrap chart-wrap-map"><div class="plot">__STATE_YEAR_MAP_HTML__</div></div>
+        </div>
+        <div>
+          <div class="chart-wrap chart-wrap-line"><div class="plot">__LINE_HTML__</div></div>
+          <div class="chart-wrap chart-wrap-map"><div class="plot">__PIE_HTML__</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="county-map-drilldown">
+      <div class="chart-wrap chart-wrap-map">
+        <div class="plot" id="county-map-container">__COUNTY_MAP_HTML__</div>
+      </div>
+    </section>
 
     <section class="section">
       <div class="two-up">
@@ -1144,29 +1230,26 @@ def build_html_dashboard(
       const lineDiv = document.getElementById(__LINE_ID__);
       const stateYearMapDiv = document.getElementById(__STATE_YEAR_MAP_ID__);
       const summaryDiv = document.getElementById(__SUMMARY_ID__);
+      const countyMapContainer = document.getElementById('county-map-container');
+      const countyMapDrilldown = document.getElementById('county-map-drilldown');
+      const countyMapDiv = document.getElementById(__COUNTY_MAP_ID__);
+
+      const STATE_ZOOM_RANGES = __STATE_ZOOM_RANGES__;
+      const lineTrendData = __LINE_TREND_DATA__;
+      const lineYears = Array.isArray(lineTrendData.years) ? lineTrendData.years : [];
+      const stateTrendLookup = lineTrendData.states || {};
 
       if (!scatterDiv || !lineDiv) return;
 
       const stateIndexByCode = new Map((scatterDiv.data[0].customdata || []).map((row, index) => [row[1], index]));
       const stateNameByCode = new Map((scatterDiv.data[0].customdata || []).map((row) => [row[1], row[0]]));
-      const lineTrendData = __LINE_TREND_DATA__;
-      const lineYears = Array.isArray(lineTrendData.years) ? lineTrendData.years : [];
-      const stateTrendLookup = lineTrendData.states || {};
-
-      // KPI elements (in hero) and helper to update values
-      const kpiSuicideValue = document.getElementById('kpi-suicide-value');
-      const kpiDvValue = document.getElementById('kpi-dv-value');
-      const kpiCoverageValue = document.getElementById('kpi-coverage-value');
-      const KPI_AVERAGE_SUICIDE = __KPI_AVERAGE_SUICIDE__;
-      const KPI_AVERAGE_HOMICIDE = __KPI_AVERAGE_HOMICIDE__;
-      const KPI_AVERAGE_COVERAGE = __KPI_AVERAGE_COVERAGE__;
+      const stateFilterSelect = document.getElementById('state-filter-select');
       const insightsCard = document.getElementById('insights-card');
       const insightsCloseBtn = document.getElementById('insights-close-btn');
       insightsCloseBtn.addEventListener('click', () => {
         insightsCard.classList.remove('active');
         clearStateVisuals();
       });
-      const insightsList = document.getElementById('insights-list');
       const resetSelectionBtn = document.getElementById('reset-selection-btn');
       if (resetSelectionBtn) {
         resetSelectionBtn.addEventListener('click', () => {
@@ -1175,6 +1258,50 @@ def build_html_dashboard(
           try { updateKPIs(null); } catch (e) { /* updateKPIs may be defined later */ }
         });
       }
+
+      const updateCountyMap = (stateCode) => {
+        if (!countyMapDiv || !stateCode) {
+          if (countyMapDrilldown) countyMapDrilldown.classList.remove('active');
+          return;
+        }
+
+        const stateFipsPrefix = String(Object.entries(STATE_FIPS_MAP).find(([fips, code]) => code === stateCode)?.[0] || '').padStart(2, '0');
+        const stateCountyData = COUNTY_DATA.filter(row => String(row.FIPS).startsWith(stateFipsPrefix));
+        const stateCountyFips = stateCountyData.map(row => row.FIPS);
+        const stateCountyGeoJson = {
+          type: 'FeatureCollection',
+          features: COUNTY_GEOJSON.features.filter(feat => stateCountyFips.includes(feat.id))
+        };
+
+        Plotly.react(
+          countyMapDiv,
+          [{
+            type: 'choropleth',
+            locationmode: 'geojson-id',
+            locations: stateCountyData.map(d => d.FIPS),
+            z: stateCountyData.map(d => d.Suicide_Rate),
+            geojson: stateCountyGeoJson,
+            colorscale: 'YlOrRd',
+            colorbar: { title: 'Suicide Rate' },
+            hovertemplate: '<b>%{customdata[0]}</b><br>Suicide Rate: %{customdata[1]:.1f}<extra></extra>',
+            customdata: stateCountyData.map(d => [d.County, d.Suicide_Rate])
+          }],
+          {
+            title: `County Suicide Rates in ${stateNameByCode.get(stateCode) || stateCode}`,
+            geo: {
+              scope: 'usa',
+              fitbounds: 'locations',
+              visible: false,
+            },
+            margin: { t: 40, b: 10, l: 10, r: 10 },
+            paper_bgcolor: 'rgba(0,0,0,0)',
+            plot_bgcolor: '#0f172a',
+            font: { color: '#f3f4f6' }
+          }
+        );
+
+        if (countyMapDrilldown) countyMapDrilldown.classList.add('active');
+      };
 
       const formatNumber = (v) => {
         if (v === null || v === undefined || Number.isNaN(v)) return 'â€”';
@@ -1209,7 +1336,21 @@ def build_html_dashboard(
         }, [2]);
       };
 
-      let mapHighlightTraceIndex = null;
+      const updateStateMapZoom = (stateCode) => {
+        if (!stateYearMapDiv || !stateCode) return;
+        const range = STATE_ZOOM_RANGES[stateCode];
+        if (range && range.lon && range.lat) {
+          Plotly.relayout(stateYearMapDiv, {
+            'geo.lonaxis.range': range.lon,
+            'geo.yaxis.range': range.lat,
+          });
+        } else {
+          Plotly.relayout(stateYearMapDiv, {
+            'geo.lonaxis.range': null,
+            'geo.yaxis.range': null,
+          });
+        }
+      };
       const ensureMapHighlightTrace = () => {
         if (!stateYearMapDiv || !Array.isArray(stateYearMapDiv.data)) return;
         if (Number.isInteger(mapHighlightTraceIndex) && stateYearMapDiv.data[mapHighlightTraceIndex]) return;
@@ -1308,6 +1449,12 @@ def build_html_dashboard(
         const coverageValues = selectedIndices
           .map((index) => Number(scatterTrace.customdata?.[index]?.[2]))
           .filter((value) => Number.isFinite(value));
+        const uninsuredValues = selectedIndices
+          .map((index) => Number(scatterTrace.customdata?.[index]?.[5]))
+          .filter((value) => Number.isFinite(value));
+        const nationalUninsuredValues = (scatterTrace.customdata || [])
+          .map((row) => Number(row?.[5]))
+          .filter((value) => Number.isFinite(value));
 
         const avg = (values, fallback) => {
           if (!values.length) return fallback;
@@ -1317,6 +1464,8 @@ def build_html_dashboard(
         const selectedSuicide = avg(suicideValues, KPI_AVERAGE_SUICIDE);
         const selectedHomicide = avg(homicideValues, KPI_AVERAGE_HOMICIDE);
         const selectedCoverage = avg(coverageValues, KPI_AVERAGE_COVERAGE);
+        const selectedUninsured = avg(uninsuredValues, null);
+        const nationalUninsured = avg(nationalUninsuredValues, null);
 
         const insights = [];
         const suicideDiff = selectedSuicide - KPI_AVERAGE_SUICIDE;
@@ -1344,6 +1493,30 @@ def build_html_dashboard(
             insights.push({ text: `Below-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% lower employer coverage`, type: 'negative' });
           } else {
             insights.push({ text: `Above-average healthcare coverage: ${Math.abs(coverageDiff).toFixed(1)}% higher employer coverage`, type: 'positive' });
+          }
+        }
+
+        if (Number.isFinite(selectedUninsured)) {
+          if (selectedIndices.length === 1) {
+            const stateLabel = selectedStateNames?.[0] || 'Selected state';
+            const delta = Number.isFinite(nationalUninsured) ? (selectedUninsured - nationalUninsured) : null;
+            if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
+              const direction = delta > 0 ? 'above' : 'below';
+              insights.push({
+                text: `${stateLabel} uninsured rate: ${selectedUninsured.toFixed(1)}% (${Math.abs(delta).toFixed(1)}% ${direction} national average)`,
+                type: delta > 0 ? 'negative' : 'positive',
+              });
+            } else {
+              insights.push({
+                text: `${stateLabel} uninsured rate: ${selectedUninsured.toFixed(1)}%`,
+                type: 'neutral',
+              });
+            }
+          } else {
+            insights.push({
+              text: `Selected states average uninsured rate: ${selectedUninsured.toFixed(1)}%`,
+              type: 'neutral',
+            });
           }
         }
 
@@ -1433,9 +1606,12 @@ def build_html_dashboard(
         selectedStateNames = [];
         currentStateCode = null;
         currentStateName = null;
+        if (stateFilterSelect) stateFilterSelect.value = '';
+        if (countyMapDrilldown) countyMapDrilldown.classList.remove('active');
         // remove overlay line and reset KPIs
         updateLineComparison([]);
         updateMapHighlight([]);
+        updatePieForState('', currentPieYear);
         try { updateKPIs(null); } catch (e) {}
         insightsCard.classList.remove('active');
       };
@@ -1455,13 +1631,33 @@ def build_html_dashboard(
         selectedStateIndices = [scatterIndex];
         selectedStateCodes = [stateCode];
         selectedStateNames = [currentStateNameLocal];
+        if (stateFilterSelect) stateFilterSelect.value = stateCode;
 
         Plotly.restyle(scatterDiv, { selectedpoints: [[scatterIndex]] }, [0]);
         renderSummary();
         updateKPIs(selectedStateIndices.length ? selectedStateIndices : null);
         updateLineComparison(selectedStateCodes);
         updateMapHighlight(selectedStateCodes);
+        updatePieForState(stateCode, currentPieYear);
+        updateCountyMap(stateCode);
       };
+
+      const applyStateFilterSelection = (stateCode) => {
+        const code = String(stateCode || '').toUpperCase();
+        if (!code) {
+          clearStateVisuals();
+          renderSummary();
+          try { updateKPIs(null); } catch (e) {}
+          return;
+        }
+        scheduleStateUpdate(code, stateNameByCode.get(code) || code, 'click');
+      };
+
+      if (stateFilterSelect) {
+        stateFilterSelect.addEventListener('change', (event) => {
+          applyStateFilterSelection(event.target.value);
+        });
+      }
       const scheduleStateUpdate = (stateCode, stateName, source = 'hover') => {
         if (locked && source === 'hover') return;
         pendingStateUpdate = stateCode;
@@ -1524,6 +1720,7 @@ def build_html_dashboard(
         selectedStateNames = points.map((point) => point.customdata?.[0]).filter(Boolean);
         currentStateCode = selectedStateCodes[0] || null;
         currentStateName = selectedStateNames[0] || null;
+        if (stateFilterSelect) stateFilterSelect.value = selectedStateCodes.length === 1 ? selectedStateCodes[0] : '';
 
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
         updateKPIs(selectedStateIndices);
@@ -1542,11 +1739,11 @@ def build_html_dashboard(
         selectedStateIndices = [scatterIndex];
         selectedStateCodes = customData[1] ? [customData[1]] : [];
         selectedStateNames = customData[0] ? [customData[0]] : [];
+        if (stateFilterSelect) stateFilterSelect.value = selectedStateCodes[0] || '';
         Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
         updateKPIs(selectedStateIndices);
         updateLineComparison(selectedStateCodes);
         updateMapHighlight(selectedStateCodes);
-
         scheduleStateUpdate(customData[1], customData[0], 'click');
       });
 
@@ -1569,12 +1766,14 @@ def build_html_dashboard(
           selectedStateIndices = [scatterIndex];
           selectedStateCodes = [stateCode];
           selectedStateNames = [stateNameByCode.get(stateCode) || stateCode];
+          if (stateFilterSelect) stateFilterSelect.value = stateCode;
 
           Plotly.restyle(scatterDiv, { selectedpoints: [selectedStateIndices] }, [0]);
           updateKPIs(selectedStateIndices);
           updateLineComparison(selectedStateCodes);
           updateMapHighlight(selectedStateCodes);
           scheduleStateUpdate(stateCode, selectedStateNames[0], 'click');
+          updateCountyMap(stateCode);
         });
       }
 
@@ -1583,7 +1782,9 @@ def build_html_dashboard(
         const hoveredYear = Number(point?.x);
         if (!Number.isFinite(hoveredYear)) return;
         currentTimeLabel = String(Math.round(hoveredYear));
+        currentPieYear = String(Math.round(hoveredYear));
         moveMapToYear(hoveredYear, false);
+        updatePieForState(currentStateCode, currentPieYear);
         renderSummary();
       });
 
@@ -1592,7 +1793,9 @@ def build_html_dashboard(
         const clickedYear = Number(point?.x);
         if (!Number.isFinite(clickedYear)) return;
         currentTimeLabel = String(Math.round(clickedYear));
+        currentPieYear = String(Math.round(clickedYear));
         moveMapToYear(clickedYear, true);
+        updatePieForState(currentStateCode, currentPieYear);
         renderSummary();
       });
 
@@ -1600,6 +1803,14 @@ def build_html_dashboard(
         currentTimeLabel = null;
         if (!locked) renderSummary();
       });
+
+      if (stateYearMapDiv) {
+        stateYearMapDiv.on('plotly_sliderchange', (eventData) => {
+          const step = eventData && eventData.slider && eventData.slider.steps ? eventData.slider.steps[eventData.slider.active] : null;
+          const yr = step ? String(step.label || step.value || '').trim() : null;
+          if (yr) { currentPieYear = yr; updatePieForState(currentStateCode, currentPieYear); }
+        });
+      }
 
       renderSummary();
       updateKPIs(null);
@@ -1651,17 +1862,16 @@ def build_html_dashboard(
   </main>
 </body>
 </html>"""
-
-    return (
-        template
         .replace("__SCATTER_HTML__", scatter_html)
         .replace("__LINE_HTML__", line_html)
         .replace("__PIE_HTML__", pie_html)
         .replace("__STATE_YEAR_MAP_HTML__", state_year_map_html)
+        .replace("__COUNTY_MAP_HTML__", county_map_html)
         .replace("__LINE_TREND_DATA__", json.dumps(line_trend_data))
         .replace("__SCATTER_ID__", json.dumps(SCATTER_DIV_ID))
         .replace("__LINE_ID__", json.dumps(LINE_DIV_ID))
         .replace("__STATE_YEAR_MAP_ID__", json.dumps(STATE_YEAR_MAP_DIV_ID))
+        .replace("__COUNTY_MAP_ID__", json.dumps(COUNTY_MAP_DIV_ID))
         .replace("__SUMMARY_ID__", json.dumps(SUMMARY_DIV_ID))
         .replace("__KPI_SUICIDE__", f"{suicide_avg:.1f}")
         .replace("__KPI_HOMICIDE__", f"{homicide_avg:.1f}")
@@ -1669,6 +1879,12 @@ def build_html_dashboard(
         .replace("__KPI_AVERAGE_SUICIDE__", json.dumps(round(suicide_avg, 1)))
         .replace("__KPI_AVERAGE_HOMICIDE__", json.dumps(round(homicide_avg, 1)))
         .replace("__KPI_AVERAGE_COVERAGE__", json.dumps(round(coverage_avg, 1)))
+        .replace("__STATE_PIE_DATA__", json.dumps(build_state_pie_data()))
+        .replace("__PIE_ID__", json.dumps(PIE_DIV_ID))
+        .replace("__STATE_ZOOM_RANGES__", json.dumps(state_zoom_ranges))
+        .replace("__COUNTY_GEOJSON__", json.dumps(county_geojson))
+        .replace("__COUNTY_DATA__", county_data.to_json(orient="records"))
+        .replace("__STATE_FIPS_MAP__", json.dumps(STATE_FIPS_MAP))
     )
 
 
@@ -1680,11 +1896,16 @@ def main() -> None:
     line_fig = build_line_figure(line_trend_data)
     pie_fig = build_insurance_pie_figure()
     state_year_map_fig = build_state_year_scroll_figure()
+    county_map_fig = build_county_choropleth_map()
+    county_data = build_county_enriched_data()
+    county_geojson = build_county_geojson()
+    state_zoom_ranges = build_state_zoom_ranges()
 
     scatter_html = scatter_fig.to_html(include_plotlyjs="cdn", full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=SCATTER_DIV_ID)
     line_html = line_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=LINE_DIV_ID)
     pie_html = pie_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=PIE_DIV_ID)
     state_year_map_html = state_year_map_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=STATE_YEAR_MAP_DIV_ID)
+    county_map_html = county_map_fig.to_html(include_plotlyjs=False, full_html=False, config={"displayModeBar": True, "responsive": True}, div_id=COUNTY_MAP_DIV_ID)
 
     OUTPUT_HTML.write_text(
       build_html_dashboard(
@@ -1692,7 +1913,11 @@ def main() -> None:
         line_html,
         pie_html,
         state_year_map_html,
+        county_map_html,
         line_trend_data,
+        state_zoom_ranges,
+        county_geojson,
+        county_data,
         kpi_averages,
       ),
       encoding="utf-8",
